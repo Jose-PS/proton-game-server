@@ -327,7 +327,7 @@ Invalid form: `400` with `{"error": "…"}`. These settings are always enforced,
 
 ### `GET /api/server/live`
 
-Built from the server output. `players` counts live connections, spectators included. `drivers` lists the cars on the server; no lap lines exist in the ACC log, so `laps` is `0` and the lap times are `null`. Steam IDs are never stored.
+Built from the server output. `players` counts live connections, spectators included. `drivers` lists the cars on the server with `laps`, `last_lap_ms` and `best_lap_ms` taken from the `CarID <id> : lap closed (<ms>)` line that accServer prints, matched to its `Lap carId …` line (the one with `lapTime m:ss:mmm`). A lap whose line ends in `hasCut` counts in `laps` and `last_lap_ms` but never in `best_lap_ms`. A closed lap without its line counts as valid. Partial `Lap` lines (no real time) are ignored. Steam IDs are never stored.
 
 ```json
 {

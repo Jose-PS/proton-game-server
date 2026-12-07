@@ -1,6 +1,6 @@
 {
   "name": "proton-game-server",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "scripts": {
     "format": "npx --yes prettier@3.2.4 . --write --ignore-unknown --cache-location /tmp/game-server-prettier-cache && npm run format:python",

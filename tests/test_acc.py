@@ -28,6 +28,24 @@ LEAVE_LINES = [
     "1301551: 0 client(s) online",
     "1301551: No drivers around, resetting session",
 ]
+LAP_SAMPLE = [
+    "218969: New Split: 218933 for carId 1001 with lapstates:  (raw 0)",
+    "218969: Lap carId 1001, driverId 0, lapTime 35791:23:647, timestampMS 218933.000000, flags: %d0, S1 0:31:967, fuel 0.000000",
+    "250595: Lap  carId 1001, driverId 0, lapTime 35791:23:647, timestampMS 250559.000000, flags: %d1, S1 0:31:967, S2 0:31:625, fuel 0.000000, hasCut",
+    "282361: CarID 1001 : lap closed (95315)",
+    "282361: Lap carId 1001, driverId 0, lapTime 1:35:315, timestampMS 282283.000000, flags: %d1, S1 0:31:967, S2 0:31:625, S3 0:31:722, fuel 57.000000, hasCut",
+]
+CAR_1002_LINE = "958966: Creating new car connection: carId 1002, carModel 35, raceNumber #7"
+
+
+def lap_lines(car_id: int, lap_ms: int, cut: bool) -> list[str]:
+    minutes, rest = divmod(lap_ms, 60000)
+    seconds, millis = divmod(rest, 1000)
+    flags = ", hasCut" if cut else ""
+    return [
+        f"300000: CarID {car_id} : lap closed ({lap_ms})",
+        f"300000: Lap carId {car_id}, driverId 0, lapTime {minutes}:{seconds}:{millis:03d}, timestampMS 300000.000000, flags: %d0, fuel 0.000000{flags}",
+    ]
 
 
 class TempDirTestCase(unittest.TestCase):
@@ -241,6 +259,70 @@ class LiveTests(unittest.TestCase):
         stale = live.reset() - 1
         live.consume_line(LIVE_LINES[1], stale)
         self.assertEqual(live.snapshot(), {"players": 0, "drivers": []})
+
+
+class LapTimeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        live.reset()
+        self.addCleanup(live.reset)
+        self.feed(LIVE_LINES[2:])
+
+    def feed(self, lines: list[str]) -> None:
+        for line in lines:
+            live.consume_line(line)
+
+    def laps(self, car_id: int = 1001) -> tuple[int, int | None, int | None]:
+        driver = next(driver for driver in live.snapshot()["drivers"] if driver["car_id"] == car_id)
+        return driver["laps"], driver["last_lap_ms"], driver["best_lap_ms"]
+
+    def test_closed_lap_with_its_line_is_valid(self) -> None:
+        self.feed(lap_lines(1001, 95315, cut=False))
+        self.assertEqual(self.laps(), (1, 95315, 95315))
+
+    def test_closed_lap_without_its_line_still_counts_as_valid(self) -> None:
+        self.feed(["282361: CarID 1001 : lap closed (95315)"])
+        self.assertEqual(self.laps(), (1, 95315, 95315))
+
+    def test_cut_lap_counts_and_is_last_but_never_best(self) -> None:
+        self.feed(lap_lines(1001, 95315, cut=True))
+        self.assertEqual(self.laps(), (1, 95315, None))
+        self.feed(lap_lines(1001, 100000, cut=False))
+        self.assertEqual(self.laps(), (2, 100000, 100000))
+
+    def test_production_sample_ignores_partial_line_and_reads_the_cut_lap(self) -> None:
+        self.feed(LAP_SAMPLE)
+        self.assertEqual(self.laps(), (1, 95315, None))
+
+    def test_partial_line_never_closes_or_cuts_a_lap(self) -> None:
+        self.feed([LAP_SAMPLE[1]])
+        self.assertEqual(self.laps(), (0, None, None))
+        self.feed(["282361: CarID 1001 : lap closed (95315)", LAP_SAMPLE[2]])
+        self.assertEqual(self.laps(), (1, 95315, 95315))
+
+    def test_lap_line_pairs_with_the_closed_lap_of_its_own_car(self) -> None:
+        self.feed([CAR_1002_LINE])
+        self.feed(lap_lines(1001, 95315, cut=False))
+        self.feed(lap_lines(1002, 90000, cut=True))
+        self.assertEqual(self.laps(1002), (1, 90000, None))
+        self.assertEqual(self.laps(1001), (1, 95315, 95315))
+
+    def test_malformed_and_unpaired_lines_are_ignored(self) -> None:
+        self.feed(
+            [
+                "282361: CarID 1001 : lap closed (abc)",
+                "282361: CarID x : lap closed (95315)",
+                "282361: Lap carId 1001, driverId 0, lapTime 1:xx:315, timestampMS 282283.000000, flags: %d1",
+                "282361: Lap carId 1001, driverId 0, lapTime 1:35:315, timestampMS 282283.000000, flags: %d1, hasCut",
+                "282361: lap closed (95315)",
+            ]
+        )
+        self.assertEqual(self.laps(), (0, None, None))
+
+    def test_leaving_or_reconnecting_drops_the_laps(self) -> None:
+        self.feed(lap_lines(1001, 95315, cut=False))
+        self.feed(["1301551: car 1001 has no driving connection anymore, will remove it"])
+        self.feed(LIVE_LINES[2:])
+        self.assertEqual(self.laps(), (0, None, None))
 
 
 class ResultsTests(TempDirTestCase):

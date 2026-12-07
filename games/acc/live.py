@@ -1,8 +1,7 @@
 """Thread-safe live state reconstructed from accServer.exe output.
 
-accServer logs connections and cars but no lap lines, so ``laps`` and lap times stay empty here
-(finished sessions are exposed through ``results``). Unknown lines are ignored and Steam IDs
-are never stored.
+Laps come from the ``lap closed`` lines; finished sessions are exposed through ``results``.
+Unknown lines are ignored and Steam IDs are never stored.
 """
 
 from __future__ import annotations
@@ -18,19 +17,35 @@ _ONLINE = re.compile(r"(\d+) client\(s\) online")
 _ALIVE = re.compile(r"Alive connections: (\d+)")
 _SPECTATOR = re.compile(r"connectionId \d+ enters as spectator")
 _RESET = re.compile(r"No drivers around, resetting session")
+_LAP_CLOSED = re.compile(r"CarID (\d+) : lap closed \((\d+)\)")
+_LAP = re.compile(r"Lap +carId (\d+), driverId \d+, lapTime (\d+):(\d{1,2}):(\d{3}),")
 
 _lock = threading.Lock()
 _drivers: dict[int, dict] = {}
+_lap_times: dict[int, list[tuple[int, bool]]] = {}
+_open_lap: dict[int, int] = {}
 _pending: deque[tuple[str, int]] = deque(maxlen=64)
 _players = 0
 _generation = 0
+
+
+def _clear_drivers() -> None:
+    _drivers.clear()
+    _lap_times.clear()
+    _open_lap.clear()
+
+
+def _forget_car(car_id: int) -> None:
+    _drivers.pop(car_id, None)
+    _lap_times.pop(car_id, None)
+    _open_lap.pop(car_id, None)
 
 
 def _set_players(count: int) -> None:
     global _players
     _players = count
     if count == 0:
-        _drivers.clear()
+        _clear_drivers()
         _pending.clear()
 
 
@@ -40,6 +55,18 @@ def _claim_name(car_model: int) -> str:
             del _pending[index]
             return name
     return ""
+
+
+def _lap_ms(minutes: str, seconds: str, millis: str) -> int:
+    return (int(minutes) * 60 + int(seconds)) * 1000 + int(millis)
+
+
+def _refresh_laps(car_id: int) -> None:
+    times = _lap_times.get(car_id, [])
+    valid = [lap_ms for lap_ms, cut in times if not cut]
+    _drivers[car_id]["laps"] = len(times)
+    _drivers[car_id]["last_lap_ms"] = times[-1][0] if times else None
+    _drivers[car_id]["best_lap_ms"] = min(valid) if valid else None
 
 
 def consume_line(line: bytes | str, generation: int | None = None) -> None:
@@ -58,6 +85,7 @@ def consume_line(line: bytes | str, generation: int | None = None) -> None:
             _players = max(_players, 1)
         elif (hit := _CAR.search(line)) is not None:
             car_id, car_model = int(hit.group(1)), int(hit.group(2))
+            _forget_car(car_id)
             _drivers[car_id] = {
                 "car_id": car_id,
                 "name": _claim_name(car_model),
@@ -68,14 +96,27 @@ def consume_line(line: bytes | str, generation: int | None = None) -> None:
                 "best_lap_ms": None,
             }
             _players = max(_players, 1)
+        elif (hit := _LAP_CLOSED.search(line)) is not None:
+            car_id, lap_ms = int(hit.group(1)), int(hit.group(2))
+            if car_id in _drivers:
+                _lap_times.setdefault(car_id, []).append((lap_ms, False))
+                _open_lap[car_id] = lap_ms
+                _refresh_laps(car_id)
+        elif (hit := _LAP.search(line)) is not None:
+            car_id = int(hit.group(1))
+            lap_ms = _lap_ms(hit.group(2), hit.group(3), hit.group(4))
+            if _open_lap.get(car_id) == lap_ms:
+                del _open_lap[car_id]
+                _lap_times[car_id][-1] = (lap_ms, line.rstrip().endswith("hasCut"))
+                _refresh_laps(car_id)
         elif (hit := _CAR_GONE.search(line)) is not None:
-            _drivers.pop(int(hit.group(1)), None)
+            _forget_car(int(hit.group(1)))
         elif (hit := _ONLINE.search(line)) is not None or (hit := _ALIVE.search(line)) is not None:
             _set_players(int(hit.group(1)))
         elif _SPECTATOR.search(line) is not None:
             _players = max(_players, 1)
         elif _RESET.search(line) is not None:
-            _drivers.clear()
+            _clear_drivers()
             _pending.clear()
 
 
@@ -83,7 +124,7 @@ def reset() -> int:
     """Clear state and return a token for the next server-output stream."""
     global _generation, _players
     with _lock:
-        _drivers.clear()
+        _clear_drivers()
         _pending.clear()
         _players = 0
         _generation += 1
