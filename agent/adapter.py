@@ -19,7 +19,7 @@ class ApiError(RuntimeError):
 @dataclass(frozen=True)
 class ResourceMinimums:
     cpu_cores: int
-    memory_gib: int
+    memory_mib: int
 
 
 @dataclass(frozen=True)
@@ -55,6 +55,12 @@ class ModManager(Protocol):
     ) -> dict: ...
 
     def delete(self, filename: object, config_path: Path) -> dict: ...
+
+
+class EventPoller(Protocol):
+    """Optional adapter capability: new event lines read from game files, polled by the agent."""
+
+    def poll_events(self) -> list[str]: ...
 
 
 class GameAdapter(Protocol):

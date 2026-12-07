@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import event_store, registry, server_control
+from . import event_poller, event_store, registry, server_control
 from .adapter import ApiError
 
 MIN_TOKEN_LENGTH = 32
@@ -266,6 +266,7 @@ def serve(config: DashboardConfig, host: str = "0.0.0.0", port: int = 8090) -> N
     signal.signal(signal.SIGINT, _shutdown)
 
     game = registry.active()
+    event_poller.start(game)
     if _auto_start_enabled():
         print(f"Auto-starting {game.display_name} server: {server_control.start()}")
 

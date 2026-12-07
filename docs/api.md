@@ -28,7 +28,7 @@ The comparison is constant-time. The API has no TLS: put it behind a reverse pro
 - `POST` routes that take JSON answer `400` with `{"error": "invalid JSON body"}` when the body is not valid JSON.
 - Server control endpoints report their own failures with `"ok": false` and an `error` message, usually with status `200`.
 - Mods endpoints (`/api/mods*`) answer `404` with `{"error": "mods not supported for this game"}` when the active game has no mods.
-- Response fields of the game-specific endpoints (`metadata`, `config`, `apply`, `live`, mods) are described for `GAME=evo`.
+- Response fields of the game-specific endpoints (`metadata`, `config`, `apply`, `live`, mods) are described for `GAME=evo`; [AC Competizione](#ac-competizione-gameacc) lists what differs.
 
 ## Server
 
@@ -252,3 +252,99 @@ Errors: `411` missing `Content-Length`, `409` file already installed or server r
 JSON `{"name": "car.kspkg"}` (`filename` is also accepted). Removes the file and its cars from the active car selection. Response: the `GET /api/mods` object plus `"deleted": "<name>"` and `"deselected": []` (the preset IDs removed from the selection).
 
 Errors: `404` mod not found, `409` server running.
+
+## AC Competizione (`GAME=acc`)
+
+Same routes and authentication. `status`, `logs`, `start`, `stop` and `restart` behave as above; the mods routes answer `404`. Only the game-specific payloads differ.
+
+### `GET /api/metadata`
+
+```json
+{
+  "tracks": [{ "id": "spa", "name": "Spa-Francorchamps", "dlc": false, "pit_boxes": 82, "max_slots": 82 }],
+  "carGroups": [{ "id": "GT3", "name": "GT3", "dlc": false }],
+  "enums": { "sessionType": [{ "value": "P", "label": "Practice", "code": 0 }] },
+  "limits": { "cloudLevel": { "min": 0.0, "max": 1.0 } },
+  "defaults": {}
+}
+```
+
+- `tracks[].id` is the value of the `track` field. `dlc` marks content that needs a paid DLC. `pit_boxes` and `max_slots` are the unique pit boxes and the private server slots from the ACC Server Admin Handbook.
+- `carGroups[].id` is the value of `carGroup`: `GT3`, `GT4`, `GT2`, `GTC`, `TCX` or `FreeForAll`.
+- `enums.sessionType`: `P` practice, `Q` qualifying, `R` race (`code` is the number the game uses in result files).
+- `limits`: the ranges `apply` enforces. `defaults`: a valid form.
+
+### `GET /api/config`
+
+Same envelope as above with `config_source` always `dashboard`, `environment_available` and `source_switch_available` always `false`, and `config_path` `/data/acc_config.json`. `dashboard_available` is `false` (and `form` holds the defaults) until a form has been applied; if the saved file is invalid, `source_warning` says so.
+
+The form (`apply` accepts the same object; missing keys take the defaults):
+
+```json
+{
+  "serverName": "ACC Server",
+  "password": "",
+  "track": "spa",
+  "carGroup": "GT3",
+  "maxCarSlots": 30,
+  "ambientTemp": 22,
+  "cloudLevel": 0.1,
+  "rain": 0.0,
+  "weatherRandomness": 1,
+  "preRaceWaitingTimeSeconds": 80,
+  "sessionOverTimeSeconds": 180,
+  "sessions": [
+    { "hourOfDay": 10, "dayOfWeekend": 1, "timeMultiplier": 1, "sessionType": "P", "sessionDurationMinutes": 20 }
+  ]
+}
+```
+
+An empty `password` means an open server. `cloudLevel` and `rain` go from `0.0` to `1.0`, `weatherRandomness` from `0` to `7`, `hourOfDay` from `0` to `23`, `dayOfWeekend` from `1` (Friday) to `3` (Sunday) and `timeMultiplier` from `0` to `24`. `sessions` has 1 to 10 items and at least one must be `P` or `Q`. The admin password is never part of the form: it comes only from `SERVER_ADMIN_PASSWORD`.
+
+### `POST /api/server/apply`
+
+Validates the form, saves it to `/data/acc_config.json`, writes the five `cfg/*.json` files of accServer and restarts the server if it is running. The files are UTF-16 LE, as accServer requires. The server also rewrites them from the saved form at every start.
+
+```json
+{
+  "ok": true,
+  "path": "/data/acc_config.json",
+  "cfg_dir": "/data/server/server/cfg",
+  "warnings": [],
+  "config_source": "dashboard",
+  "environment_available": false,
+  "dashboard_available": true,
+  "source_switch_available": false,
+  "source_warning": "",
+  "restarted": true,
+  "server": { "ok": true, "running": true, "pid": 123 }
+}
+```
+
+Invalid form: `400` with `{"error": "…"}`. These settings are always enforced, whatever the form says: `ignorePrematureDisconnects` `0` (otherwise accServer detects Wine and exits), `dumpLeaderboards` `1`, `registerToLobby` `1`, `lanDiscovery` `0`, both ports from `SERVER_TCP_PORT` and `SERVER_UDP_PORT` (default `9231`), `maxConnections` equal to `maxCarSlots + 10`. `eventRules.json` and `assistRules.json` are written with fixed defaults.
+
+### `GET /api/server/live`
+
+Built from the server output. `players` counts live connections, spectators included. `drivers` lists the cars on the server; no lap lines exist in the ACC log, so `laps` is `0` and the lap times are `null`. Steam IDs are never stored.
+
+```json
+{
+  "running": true,
+  "players": 1,
+  "drivers": [
+    { "car_id": 1001, "name": "Driver", "car": 35, "number": 93, "laps": 0, "last_lap_ms": null, "best_lap_ms": null }
+  ]
+}
+```
+
+`car_id` is the server's `carId`, `car` its `carModel` (see the handbook's car model list) and drivers are sorted by `car_id`.
+
+### `GET /api/server/events`
+
+Besides the server output lines, every 15 seconds the agent reads `results/` (next to `accServer.exe`) and adds one line per new `*.json` result file, with the file name and the whole document as compact JSON:
+
+```
+ACC_RESULT 250101_120000_R.json {"sessionType":"R","trackName":"silverstone","sessionResult":{…},"laps":[…],"penalties":[…]}
+```
+
+The document is the one in the handbook's "Session results" section (leaderboard, all laps, penalties), unchanged, so it includes the `playerId` Steam IDs of the drivers. Each file is added once: the processed names are kept in `/data/acc_results_seen.json` (`ACC_RESULTS_STATE`) and the store also drops identical lines. A file that cannot be parsed yet (still being written) is retried on the next pass.

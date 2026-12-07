@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agent import __main__ as agent_main
-from agent import app, event_store, registry
+from agent import app, event_poller, event_store, registry
 from agent.adapter import LaunchSpec, ResourceMinimums
 from games.evo import live as evo_live
 
@@ -27,7 +27,7 @@ class FakeAdapter:
     steam_platform = "linux"
     steam_entitlement_hint = ""
     launch = LaunchSpec(executable="fake-server")
-    min_resources = ResourceMinimums(cpu_cores=1, memory_gib=1)
+    min_resources = ResourceMinimums(cpu_cores=1, memory_mib=1024)
     default_config_path = Path("/tmp/fake.json")
     ignored_log_markers = ("SKIPME",)
     live = evo_live
@@ -56,8 +56,13 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(adapter.steam_app_id, 4564210)
         self.assertIsNotNone(adapter.mods)
 
+    def test_resolves_acc_without_mods(self):
+        adapter = registry.load("acc")
+        self.assertEqual((adapter.id, adapter.steam_app_id), ("acc", 1430110))
+        self.assertIsNone(adapter.mods)
+
     def test_rejects_missing_or_unknown_game(self):
-        for value in (None, "", "acc"):
+        for value in (None, "", "nope"):
             with self.assertRaises(registry.UnknownGameError):
                 registry.load(value)
 
@@ -77,9 +82,9 @@ class StartupGameTests(unittest.TestCase):
         serve.assert_not_called()
 
     def test_refuses_to_start_with_unknown_game(self):
-        code, error, serve = self.run_main({"API_TOKEN": TOKEN, "GAME": "acc"})
+        code, error, serve = self.run_main({"API_TOKEN": TOKEN, "GAME": "nope"})
         self.assertEqual(code, 1)
-        self.assertIn("Unknown GAME 'acc'", error)
+        self.assertIn("Unknown GAME 'nope'", error)
         serve.assert_not_called()
 
     def test_shell_scripts_get_adapter_values_and_fail_without_game(self):
@@ -98,6 +103,36 @@ class StartupGameTests(unittest.TestCase):
         )
         self.assertEqual(missing.returncode, 1)
         self.assertIn("GAME is required", missing.stderr)
+
+    def test_memory_minimum_is_exported_in_mib(self):
+        command = 'eval "$(python3 -m agent.game_env)" && echo "${GAME_MIN_CPU_CORES} ${GAME_MIN_MEMORY_MIB}"'
+        env = {key: value for key, value in os.environ.items() if key != "GAME"}
+        for game, expected in (("evo", "2 4096"), ("acc", "1 512")):
+            result = subprocess.run(
+                ["bash", "-c", command], cwd=ROOT, env={**env, "GAME": game}, capture_output=True, text=True
+            )
+            self.assertEqual(result.stdout.strip(), expected, result.stderr)
+
+
+class EventPollerTests(FakeAdapterTestCase):
+    def test_adapter_without_poll_events_is_left_alone(self):
+        game = registry.active()
+        self.assertEqual(event_poller.poll_once(game), 0)
+        self.assertIsNone(event_poller.start(game))
+
+    def test_polled_lines_land_in_the_store_once(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        batches = [["one", "two"], ["two", "three"]]
+
+        class Poller(FakeAdapter):
+            def poll_events(self) -> list[str]:
+                return batches.pop(0)
+
+        with patch.object(event_store, "DB_PATH", tmp / "events.sqlite"):
+            self.assertEqual(event_poller.poll_once(Poller()), 2)
+            self.assertEqual(event_poller.poll_once(Poller()), 1)
+            self.assertEqual([event["line"] for event in event_store.fetch()["events"]], ["one", "two", "three"])
 
 
 class ModsUnsupportedTests(FakeAdapterTestCase):

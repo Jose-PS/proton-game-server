@@ -21,8 +21,8 @@ if [[ -z "${STEAMCMD_BIN}" ]]; then
   exit 1
 fi
 
-if [[ -z "${STEAM_USERNAME}" || -z "${STEAM_PASSWORD}" ]]; then
-  echo "ERROR: STEAM_USERNAME and STEAM_PASSWORD are required." >&2
+if [[ -z "${STEAM_USERNAME}" ]]; then
+  echo "ERROR: STEAM_USERNAME is required (STEAM_PASSWORD may be empty if SteamCMD has a cached session)." >&2
   echo "Use your Steam account name (not email) for STEAM_USERNAME." >&2
   exit 2
 fi
@@ -61,10 +61,13 @@ declare -a steamcmd_args
 steamcmd_args=(
   +@sSteamCmdForcePlatformType "${STEAM_PLATFORM_TYPE}"
   +force_install_dir "${SERVER_INSTALL_DIR}"
-  +login "${STEAM_USERNAME}" "${STEAM_PASSWORD}"
+  +login "${STEAM_USERNAME}"
 )
-if [[ -n "${STEAM_AUTH_CODE}" ]]; then
-  steamcmd_args+=("${STEAM_AUTH_CODE}")
+if [[ -n "${STEAM_PASSWORD}" ]]; then
+  steamcmd_args+=("${STEAM_PASSWORD}")
+  if [[ -n "${STEAM_AUTH_CODE}" ]]; then
+    steamcmd_args+=("${STEAM_AUTH_CODE}")
+  fi
 fi
 steamcmd_args+=("${app_update_args[@]}" +quit)
 

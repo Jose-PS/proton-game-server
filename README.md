@@ -10,9 +10,10 @@ Not affiliated with Kunos Simulazioni, Assetto Corsa or Valve.
 
 ## Supported games
 
-| Game              | `GAME` | Notes                                                                     |
-| ----------------- | ------ | ------------------------------------------------------------------------- |
-| Assetto Corsa EVO | `evo`  | Practice and Race Weekend events, `.kspkg` car mods, live driver tracking |
+| Game              | `GAME` | Notes                                                                        |
+| ----------------- | ------ | ---------------------------------------------------------------------------- |
+| Assetto Corsa EVO | `evo`  | Practice and Race Weekend events, `.kspkg` car mods, live driver tracking    |
+| AC Competizione   | `acc`  | Race weekend form, live connections and cars, session result files as events |
 
 ## Features
 
@@ -27,7 +28,7 @@ Not affiliated with Kunos Simulazioni, Assetto Corsa or Valve.
 
 - Docker and Docker Compose
 - A Steam account owning the game (for `evo`: [Assetto Corsa EVO](https://store.steampowered.com/app/3058630/Assetto_Corsa_EVO/))
-- Recommended: 2 CPU cores and 4 GiB RAM or more
+- Recommended: 2 CPU cores and 4 GiB RAM or more for `evo`; 1 CPU core and 512 MiB for `acc`
 
 ## Quick start
 
@@ -39,7 +40,7 @@ cp .env.example .env
 
 Edit `.env`:
 
-- `GAME=evo`
+- `GAME=evo` or `GAME=acc`
 - `API_TOKEN`: at least 32 random characters, for example `openssl rand -hex 32`
 - `STEAM_USERNAME` and `STEAM_PASSWORD`: the Steam account name (not the email) and its password
 
@@ -81,7 +82,7 @@ Without Steam Guard, leave `AUTO_UPDATE=true` and the container downloads and up
 | `SERVER_HTTP_PORT` | TCP      | `8080`  | Game server HTTP/listing port |
 | `API_PORT`         | TCP      | `8090`  | Agent HTTP API                |
 
-For `evo`, `SERVER_TCP_PORT` and `SERVER_UDP_PORT` must use the same value or clients cannot connect.
+For `evo`, `SERVER_TCP_PORT` and `SERVER_UDP_PORT` must use the same value or clients cannot connect. For `acc` both default to `9231` and are written into `configuration.json`.
 
 ## API
 
@@ -104,7 +105,7 @@ Set them in `.env` or in the compose file. Variables prefixed with `SERVER_`, `E
 
 | Name                                             | Default                        | Type    | Description                                                                                                      |
 | ------------------------------------------------ | ------------------------------ | ------- | ---------------------------------------------------------------------------------------------------------------- |
-| `GAME`                                           | none                           | string  | **Required.** Game adapter to run. Valid values: `evo`.                                                          |
+| `GAME`                                           | none                           | string  | **Required.** Game adapter to run. Valid values: `evo`, `acc`.                                                   |
 | `API_TOKEN`                                      | none                           | string  | **Required.** Bearer token for every API request, at least 32 characters. The agent refuses to start without it. |
 | `API_PORT`                                       | `8090`                         | integer | Port the HTTP API listens on. Keep it distinct from `SERVER_HTTP_PORT`.                                          |
 | `API_HOST`                                       | `0.0.0.0`                      | string  | Address the HTTP API binds to.                                                                                   |
@@ -116,9 +117,11 @@ Set them in `.env` or in the compose file. Variables prefixed with `SERVER_`, `E
 | `PUID`                                           | `0`                            | integer | User ID used for mounted volume ownership.                                                                       |
 | `PGID`                                           | `0`                            | integer | Group ID used for mounted volume ownership.                                                                      |
 | `FORCE_SOFTWARE_RENDERING`                       | `true`                         | boolean | Force Proton/WineD3D and Mesa llvmpipe software rendering for hosts without a GPU.                               |
+| `SERVER_ADMIN_PASSWORD`                          | empty                          | string  | `GAME=acc`: admin password of the server (`settings.json`). Only read from the environment, never from the API.  |
+| `ACC_RESULTS_STATE`                              | `/data/acc_results_seen.json`  | path    | `GAME=acc`: file remembering which `results/*.json` were already added to the events.                            |
 | `EVO_MODS_DIR`                                   | `/data/mods`                   | path    | Directory holding `.kspkg` car mods (`GAME=evo`).                                                                |
 | `STEAM_USERNAME`                                 | empty                          | string  | Required Steam account name, not email.                                                                          |
-| `STEAM_PASSWORD`                                 | empty                          | string  | Required Steam account password for SteamCMD.                                                                    |
+| `STEAM_PASSWORD`                                 | empty                          | string  | Steam account password for SteamCMD. May be empty if SteamCMD already has a cached session for `STEAM_USERNAME`. |
 | `STEAM_AUTH_CODE`                                | empty                          | string  | Optional Steam Guard auth code for the next SteamCMD login.                                                      |
 | `STEAM_VALIDATE`                                 | `false`                        | boolean | Validates Steam files during update.                                                                             |
 | `SERVER_LAUNCHER_JSON`                           | `/data/server_launcher.json`   | path    | Optional official tool config. ENV has priority by default; the API `apply` call can switch precedence.          |
@@ -191,6 +194,12 @@ Set them in `.env` or in the compose file. Variables prefixed with `SERVER_`, `E
 | `RACE_OVERTIME_WAITING_NEXT_SESSION_SECONDS`     | `10`                           | integer | The waiting time for the next session, used for `Race_Weekend`.                                                  |
 | `RACE_TIME_MULTIPLIER`                           | `1`                            | integer | In-game time multiplier, used for `Race_Weekend`.                                                                |
 
+## AC Competizione (`GAME=acc`)
+
+The server is the Steam dedicated server `1430110` run with `proton runinprefix ./accServer.exe`, no Xvfb needed. Its configuration is the form described in [docs/api.md](docs/api.md#ac-competizione-gameacc): `apply` saves it to `/data/acc_config.json` and writes the five UTF-16 LE `cfg/*.json` files, and every server start rewrites them from the saved form (or the built-in defaults).
+
+Some settings are always forced because the server breaks without them (`ignorePrematureDisconnects` `0`, `dumpLeaderboards` `1`). Finished sessions are read from `results/` and exposed as `ACC_RESULT` lines in `/api/server/events`. ACC has no mods support.
+
 ## Mods (`GAME=evo`)
 
 AC EVO supports modded cars in multiplayer. Every driver needs exactly the same mod file as the server; otherwise, AC EVO rejects the connection.
@@ -219,21 +228,22 @@ A game is an adapter under `games/<id>/` that the agent core loads through the `
 
 1. Create `games/<id>/adapter.py` exposing `ADAPTER`, an object that implements `GameAdapter` from [`agent/adapter.py`](agent/adapter.py). It provides:
 
-| Attribute                                                                        | Purpose                                                                                    |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `id`, `display_name`, `steam_app_id`, `steam_platform`, `steam_entitlement_hint` | Identity and Steam data                                                                    |
-| `launch` (`LaunchSpec`)                                                          | Server executable, optional fallback executable, whether it needs Xvfb                     |
-| `min_resources` (`ResourceMinimums`)                                             | CPU cores and memory warning thresholds                                                    |
-| `default_config_path`, `ignored_log_markers`                                     | Config file location and log lines to ignore                                               |
-| `live` (`LiveTracker`)                                                           | `consume_line`, `reset` and `snapshot`, fed with the server output                         |
-| `mods` (`ModManager`)                                                            | Mod management, or `None` when the game has no mods (the mods endpoints then answer `404`) |
-| `metadata()`, `read_config()`, `apply_config()`                                  | Configuration and metadata used by the API                                                 |
+| Attribute                                                                        | Purpose                                                                                               |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `id`, `display_name`, `steam_app_id`, `steam_platform`, `steam_entitlement_hint` | Identity and Steam data                                                                               |
+| `launch` (`LaunchSpec`)                                                          | Server executable, optional fallback executable, whether it needs Xvfb                                |
+| `min_resources` (`ResourceMinimums`)                                             | CPU cores and memory warning thresholds                                                               |
+| `default_config_path`, `ignored_log_markers`                                     | Config file location and log lines to ignore                                                          |
+| `live` (`LiveTracker`)                                                           | `consume_line`, `reset` and `snapshot`, fed with the server output                                    |
+| `mods` (`ModManager`)                                                            | Mod management, or `None` when the game has no mods (the mods endpoints then answer `404`)            |
+| `metadata()`, `read_config()`, `apply_config()`                                  | Configuration and metadata used by the API                                                            |
+| `poll_events()` (optional)                                                       | Returns new event lines read from game files; the agent polls it every 15 s into `/api/server/events` |
 
 2. Optionally add `games/<id>/game.sh` defining `game_prepare_launch`, which fills `GAME_SERVER_ARGS` with the server arguments. It is sourced by `scripts/run_server.sh`.
 3. Register the adapter module in `ADAPTER_MODULES` in [`agent/registry.py`](agent/registry.py).
 4. Raise `ApiError` (with an HTTP status) from the adapter for failures the API should report as `{"error": ...}`.
 
-`games/evo/` is a complete reference.
+`games/evo/` is a complete reference; `games/acc/` shows the optional pieces (`poll_events`, `mods = None`).
 
 ## Development
 

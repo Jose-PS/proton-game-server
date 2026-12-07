@@ -8,7 +8,7 @@ from pathlib import Path
 from .adapter import GameAdapter
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-ADAPTER_MODULES = {"evo": "games.evo.adapter"}
+ADAPTER_MODULES = {"evo": "games.evo.adapter", "acc": "games.acc.adapter"}
 
 _active: GameAdapter | None = None
 

@@ -22,7 +22,7 @@ def shell_assignments(game: GameAdapter) -> str:
         "GAME_FALLBACK_EXECUTABLE": game.launch.fallback_executable,
         "GAME_NEEDS_XVFB": "true" if game.launch.needs_xvfb else "false",
         "GAME_MIN_CPU_CORES": str(game.min_resources.cpu_cores),
-        "GAME_MIN_MEMORY_GIB": str(game.min_resources.memory_gib),
+        "GAME_MIN_MEMORY_MIB": str(game.min_resources.memory_mib),
     }
     return "".join(f"{key}={shlex.quote(value)}\n" for key, value in values.items())
 

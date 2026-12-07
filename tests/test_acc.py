@@ -1,0 +1,290 @@
+"""ACC adapter: UTF-16 cfg files with forced values, form validation, live parsing and session results."""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from agent.adapter import ApiError
+from games.acc import config_io, live, results
+from games.acc.adapter import ADAPTER
+
+ROOT = Path(__file__).resolve().parents[1]
+RESULT_SAMPLE = ROOT / "tests" / "fixtures" / "acc_result_sample.json"
+LIVE_LINES = [
+    "825011: Sending initData with -1 carIndex, meaning connectionId 0 enters as spectator",
+    "958966: 1 client(s) online",
+    "958966: New connection request: id 1 Jose PS S76561190000000002 on car model 35",
+    "958966: Creating new car connection: carId 1001, carModel 35, raceNumber #93",
+]
+LEAVE_LINES = [
+    "1301551: Removing dead connection 1  (last lastUdpPaketReceived 5092)",
+    "1301551: Alive connections: 0",
+    "1301551: car 1001 has no driving connection anymore, will remove it",
+    "1301551: 0 client(s) online",
+    "1301551: No drivers around, resetting session",
+]
+
+
+class TempDirTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.config_path = self.tmp / "acc_config.json"
+        self.env = {"SERVER_INSTALL_DIR": str(self.tmp / "install")}
+        self.cfg_dir = self.tmp / "install" / "server" / "cfg"
+
+    def cfg(self, name: str) -> dict:
+        return json.loads((self.cfg_dir / name).read_bytes().decode("utf-16"))
+
+
+class ConfigFilesTests(TempDirTestCase):
+    def form(self, **changes: object) -> dict:
+        return {**ADAPTER.metadata()["defaults"], **changes}
+
+    def test_apply_writes_five_utf16_le_files(self) -> None:
+        result = ADAPTER.apply_config(self.form(serverName="Ñandú ✓"), self.config_path, self.env)
+        self.assertTrue(result["ok"])
+        for name in config_io.CFG_FILES:
+            raw = (self.cfg_dir / name).read_bytes()
+            self.assertEqual(raw[:2], b"{\x00", name)
+            self.assertEqual(json.loads(raw.decode("utf-16-le")), self.cfg(name))
+        self.assertEqual(self.cfg("settings.json")["serverName"], "Ñandú ✓")
+        self.assertEqual(json.loads(self.config_path.read_text())["serverName"], "Ñandú ✓")
+
+    def test_forced_values_win_over_the_form_and_ports_come_from_env(self) -> None:
+        env = {**self.env, "SERVER_TCP_PORT": "9300", "SERVER_UDP_PORT": "9301", "SERVER_ADMIN_PASSWORD": "root"}
+        ADAPTER.apply_config(
+            self.form(ignorePrematureDisconnects=1, dumpLeaderboards=0, adminPassword="x", tcpPort=1),
+            self.config_path,
+            env,
+        )
+        settings, configuration = self.cfg("settings.json"), self.cfg("configuration.json")
+        self.assertEqual(settings["ignorePrematureDisconnects"], 0)
+        self.assertEqual(settings["dumpLeaderboards"], 1)
+        self.assertEqual(settings["adminPassword"], "root")
+        self.assertEqual((configuration["tcpPort"], configuration["udpPort"]), (9300, 9301))
+        self.assertEqual((configuration["registerToLobby"], configuration["lanDiscovery"]), (1, 0))
+        self.assertEqual(configuration["configVersion"], 1)
+        self.assertNotIn("adminPassword", json.loads(self.config_path.read_text()))
+
+    def test_ports_default_to_9231_and_admin_password_is_never_returned(self) -> None:
+        ADAPTER.apply_config(self.form(), self.config_path, {**self.env, "SERVER_ADMIN_PASSWORD": "root"})
+        self.assertEqual(
+            (self.cfg("configuration.json")["tcpPort"], self.cfg("configuration.json")["udpPort"]), (9231, 9231)
+        )
+        self.assertNotIn("root", json.dumps(ADAPTER.read_config(self.config_path, self.env)))
+
+    def test_bad_port_in_env_fails_without_touching_the_saved_form(self) -> None:
+        with self.assertRaises(ValueError):
+            ADAPTER.apply_config(self.form(), self.config_path, {**self.env, "SERVER_TCP_PORT": "abc"})
+        self.assertFalse(self.config_path.exists())
+
+    def test_regenerate_uses_saved_form_then_defaults_and_creates_results(self) -> None:
+        config_io.regenerate(self.config_path, self.env)
+        self.assertEqual(self.cfg("settings.json")["serverName"], ADAPTER.metadata()["defaults"]["serverName"])
+        self.assertTrue((self.cfg_dir.parent / "results").is_dir())
+
+        ADAPTER.apply_config(self.form(serverName="Saved"), self.config_path, self.env)
+        (self.cfg_dir / "settings.json").write_bytes(config_io.encode_document({"ignorePrematureDisconnects": 1}))
+        config_io.regenerate(self.config_path, self.env)
+        self.assertEqual(self.cfg("settings.json")["serverName"], "Saved")
+        self.assertEqual(self.cfg("settings.json")["ignorePrematureDisconnects"], 0)
+
+    def test_invalid_saved_form_falls_back_to_defaults(self) -> None:
+        self.config_path.write_text(json.dumps(self.form(track="atlantis")))
+        config_io.regenerate(self.config_path, self.env)
+        self.assertEqual(self.cfg("event.json")["track"], ADAPTER.metadata()["defaults"]["track"])
+        info = ADAPTER.read_config(self.config_path, self.env)
+        self.assertFalse(info["dashboard_available"])
+        self.assertIn("invalid", info["source_warning"])
+
+    def test_failed_apply_rolls_back_every_file(self) -> None:
+        ADAPTER.apply_config(self.form(serverName="Before"), self.config_path, self.env)
+        original = config_io.atomic_write_bytes
+
+        def failing(path: Path, data: bytes) -> None:
+            if path.name == "event.json":
+                raise OSError("disk full")
+            original(path, data)
+
+        config_io.atomic_write_bytes = failing
+        self.addCleanup(setattr, config_io, "atomic_write_bytes", original)
+        with self.assertRaises(OSError):
+            ADAPTER.apply_config(self.form(serverName="After"), self.config_path, self.env)
+        self.assertEqual(self.cfg("settings.json")["serverName"], "Before")
+        self.assertEqual(json.loads(self.config_path.read_text())["serverName"], "Before")
+
+    def test_cli_writes_the_configuration(self) -> None:
+        env = {**os.environ, **self.env, "CONFIG_PATH": str(self.config_path)}
+        done = subprocess.run(
+            ["python3", "-m", "games.acc.config_io"], cwd=ROOT, env=env, capture_output=True, text=True
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.cfg("settings.json")["dumpLeaderboards"], 1)
+
+
+class FormValidationTests(unittest.TestCase):
+    def validate(self, **changes: object) -> dict:
+        return config_io.validate_form({**ADAPTER.metadata()["defaults"], **changes})
+
+    def assertRejected(self, **changes: object) -> None:
+        with self.assertRaises(ApiError) as caught:
+            self.validate(**changes)
+        self.assertEqual(caught.exception.status, 400)
+
+    def test_defaults_are_valid_and_partial_forms_take_defaults(self) -> None:
+        defaults = ADAPTER.metadata()["defaults"]
+        self.assertEqual(config_io.validate_form(defaults), defaults)
+        self.assertEqual(config_io.validate_form({"serverName": "Only name"})["track"], defaults["track"])
+
+    def test_empty_password_means_open_server(self) -> None:
+        self.assertEqual(self.validate(password="")["password"], "")
+        self.assertEqual(self.validate(password=None)["password"], "")
+
+    def test_numeric_ranges(self) -> None:
+        for field, bad in (
+            ("cloudLevel", 1.5),
+            ("rain", -0.1),
+            ("weatherRandomness", 8),
+            ("maxCarSlots", 0),
+            ("maxCarSlots", 30.5),
+            ("ambientTemp", True),
+            ("preRaceWaitingTimeSeconds", 10),
+        ):
+            with self.subTest(field=field, bad=bad):
+                self.assertRejected(**{field: bad})
+        self.assertEqual(self.validate(cloudLevel="0.5", weatherRandomness="7")["weatherRandomness"], 7)
+
+    def test_choices_and_names(self) -> None:
+        for field, bad in (("track", "atlantis"), ("carGroup", "gt3"), ("serverName", "  "), ("serverName", 5)):
+            with self.subTest(field=field, bad=bad):
+                self.assertRejected(**{field: bad})
+
+    def test_sessions(self) -> None:
+        session = {
+            "hourOfDay": 10,
+            "dayOfWeekend": 1,
+            "timeMultiplier": 1,
+            "sessionType": "P",
+            "sessionDurationMinutes": 20,
+        }
+        self.assertRejected(sessions=[])
+        self.assertRejected(sessions=[{**session, "sessionType": "R"}])
+        self.assertRejected(sessions=[{**session, "hourOfDay": 24}])
+        self.assertRejected(sessions=[{**session, "dayOfWeekend": 4}])
+        self.assertRejected(sessions=[{**session, "sessionType": "X"}])
+        self.assertRejected(sessions=[{k: v for k, v in session.items() if k != "sessionDurationMinutes"}])
+        self.assertRejected(sessions=["P"])
+        self.assertEqual(len(self.validate(sessions=[session, {**session, "sessionType": "R"}])["sessions"]), 2)
+
+    def test_metadata_flags_dlc(self) -> None:
+        meta = ADAPTER.metadata()
+        tracks = {track["id"]: track["dlc"] for track in meta["tracks"]}
+        self.assertEqual((tracks["spa"], tracks["suzuka"]), (False, True))
+        self.assertEqual({group["id"]: group["dlc"] for group in meta["carGroups"]}["GT3"], False)
+        self.assertEqual([item["value"] for item in meta["enums"]["sessionType"]], ["P", "Q", "R"])
+
+
+class LiveTests(unittest.TestCase):
+    def setUp(self) -> None:
+        live.reset()
+        self.addCleanup(live.reset)
+
+    def test_tracks_players_spectators_and_drivers_without_steam_id(self) -> None:
+        for line in LIVE_LINES[:2]:
+            live.consume_line(line)
+        self.assertEqual(live.snapshot(), {"players": 1, "drivers": []})
+        for line in LIVE_LINES[2:]:
+            live.consume_line(line.encode())
+        snapshot = live.snapshot()
+        self.assertEqual(snapshot["players"], 1)
+        self.assertEqual(
+            snapshot["drivers"],
+            [
+                {
+                    "car_id": 1001,
+                    "name": "Jose PS",
+                    "car": 35,
+                    "number": 93,
+                    "laps": 0,
+                    "last_lap_ms": None,
+                    "best_lap_ms": None,
+                }
+            ],
+        )
+        self.assertNotIn("S76561190000000002", json.dumps(snapshot))
+
+    def test_leaving_clears_the_driver_and_players(self) -> None:
+        for line in LIVE_LINES:
+            live.consume_line(line)
+        for line in LEAVE_LINES[:3]:
+            live.consume_line(line)
+        self.assertEqual(live.snapshot(), {"players": 0, "drivers": []})
+
+    def test_unknown_lines_and_stale_generations_are_ignored(self) -> None:
+        live.consume_line("1: Server was running late for 3 step(s), not enough CPU power")
+        stale = live.reset() - 1
+        live.consume_line(LIVE_LINES[1], stale)
+        self.assertEqual(live.snapshot(), {"players": 0, "drivers": []})
+
+
+class ResultsTests(TempDirTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.results_dir = self.tmp / "results"
+        self.results_dir.mkdir()
+        self.state = self.tmp / "seen.json"
+        self.document = json.loads(RESULT_SAMPLE.read_text())
+
+    def collect(self) -> list[str]:
+        return results.collect(self.results_dir, self.state)
+
+    def test_line_format_is_prefix_name_and_compact_json(self) -> None:
+        (self.results_dir / "250101_120000_R.json").write_bytes(RESULT_SAMPLE.read_text().encode("utf-16"))
+        (line,) = self.collect()
+        prefix, name, payload = line.split(" ", 2)
+        self.assertEqual((prefix, name), ("ACC_RESULT", "250101_120000_R.json"))
+        self.assertNotIn("\n", line)
+        self.assertEqual(json.loads(payload), self.document)
+        self.assertNotIn(": ", payload)
+
+    def test_decodes_utf16_with_and_without_bom_and_utf8(self) -> None:
+        text = RESULT_SAMPLE.read_text()
+        (self.results_dir / "a.json").write_bytes(text.encode("utf-16-le"))
+        (self.results_dir / "b.json").write_bytes(text.encode("utf-16"))
+        (self.results_dir / "c.json").write_bytes(text.encode("utf-8"))
+        (self.results_dir / "d.json").write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+        lines = self.collect()
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(
+            {line.split(" ", 2)[2] for line in lines}, {results.result_line("x", self.document).split(" ", 2)[2]}
+        )
+
+    def test_each_file_is_returned_once_even_after_a_restart(self) -> None:
+        (self.results_dir / "one.json").write_text(RESULT_SAMPLE.read_text())
+        self.assertEqual(len(self.collect()), 1)
+        self.assertEqual(self.collect(), [])
+        (self.results_dir / "two.json").write_text(RESULT_SAMPLE.read_text())
+        self.assertEqual([line.split(" ")[1] for line in self.collect()], ["two.json"])
+
+    def test_broken_file_is_retried_and_never_raises(self) -> None:
+        broken = self.results_dir / "broken.json"
+        broken.write_bytes(RESULT_SAMPLE.read_text().encode("utf-16-le")[:101])
+        (self.results_dir / "empty.json").write_bytes(b"")
+        self.assertEqual(self.collect(), [])
+        broken.write_bytes(RESULT_SAMPLE.read_text().encode("utf-16-le"))
+        self.assertEqual([line.split(" ")[1] for line in self.collect()], ["broken.json"])
+
+    def test_missing_results_dir_and_corrupt_state_are_tolerated(self) -> None:
+        self.assertEqual(results.collect(self.tmp / "nope", self.state), [])
+        self.state.write_text("not json")
+        (self.results_dir / "one.json").write_text(RESULT_SAMPLE.read_text())
+        self.assertEqual(len(self.collect()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

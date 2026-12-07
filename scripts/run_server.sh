@@ -32,7 +32,7 @@ COMPATDATA_ROOT="${SERVER_INSTALL_DIR}/steamapps/compatdata"
 STEAM_COMPAT_DATA_PATH="${SERVER_INSTALL_DIR}/steamapps/compatdata/${APP_ID}"
 WINEPREFIX="${STEAM_COMPAT_DATA_PATH}/pfx"
 MIN_CPU_CORES="${GAME_MIN_CPU_CORES}"
-MIN_MEM_BYTES=$((GAME_MIN_MEMORY_GIB * 1024 * 1024 * 1024))
+MIN_MEM_BYTES=$((GAME_MIN_MEMORY_MIB * 1024 * 1024))
 MAX_SERVER_START_ATTEMPTS=3
 SERVER_RETRY_DELAY_SECONDS=2
 
@@ -72,7 +72,11 @@ RESOURCE_CPU_LIMIT="unknown"
 RESOURCE_MEM_MIB="unknown"
 
 print_minimum_requirements_hint() {
-  echo "Recommendation: allocate at least ${MIN_CPU_CORES} CPU cores and ${GAME_MIN_MEMORY_GIB} GiB RAM to the container." >&2
+  local min_memory="${GAME_MIN_MEMORY_MIB} MiB"
+  if ((GAME_MIN_MEMORY_MIB % 1024 == 0)); then
+    min_memory="$((GAME_MIN_MEMORY_MIB / 1024)) GiB"
+  fi
+  echo "Recommendation: allocate at least ${MIN_CPU_CORES} CPU cores and ${min_memory} RAM to the container." >&2
 }
 
 cleanup_xvfb() {

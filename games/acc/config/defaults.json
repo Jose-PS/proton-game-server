@@ -1,0 +1,63 @@
+{
+  "form": {
+    "serverName": "ACC Server",
+    "password": "",
+    "track": "spa",
+    "carGroup": "GT3",
+    "maxCarSlots": 30,
+    "ambientTemp": 22,
+    "cloudLevel": 0.1,
+    "rain": 0.0,
+    "weatherRandomness": 1,
+    "preRaceWaitingTimeSeconds": 80,
+    "sessionOverTimeSeconds": 180,
+    "sessions": [
+      {
+        "hourOfDay": 10,
+        "dayOfWeekend": 1,
+        "timeMultiplier": 1,
+        "sessionType": "P",
+        "sessionDurationMinutes": 20
+      },
+      {
+        "hourOfDay": 12,
+        "dayOfWeekend": 2,
+        "timeMultiplier": 1,
+        "sessionType": "Q",
+        "sessionDurationMinutes": 10
+      },
+      {
+        "hourOfDay": 14,
+        "dayOfWeekend": 3,
+        "timeMultiplier": 1,
+        "sessionType": "R",
+        "sessionDurationMinutes": 20
+      }
+    ]
+  },
+  "eventRules": {
+    "qualifyStandingType": 1,
+    "pitWindowLengthSec": -1,
+    "driverStintTimeSec": -1,
+    "mandatoryPitstopCount": 0,
+    "maxTotalDrivingTime": -1,
+    "maxDriversCount": 1,
+    "isRefuellingAllowedInRace": true,
+    "isRefuellingTimeFixed": false,
+    "isMandatoryPitstopRefuellingRequired": false,
+    "isMandatoryPitstopTyreChangeRequired": false,
+    "isMandatoryPitstopSwapDriverRequired": false,
+    "tyreSetCount": 50
+  },
+  "assistRules": {
+    "stabilityControlLevelMax": 100,
+    "disableAutosteer": 0,
+    "disableAutoLights": 0,
+    "disableAutoWiper": 0,
+    "disableAutoEngineStart": 0,
+    "disableAutoPitLimiter": 0,
+    "disableAutoGear": 0,
+    "disableAutoClutch": 0,
+    "disableIdealLine": 0
+  }
+}

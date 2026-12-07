@@ -21,7 +21,7 @@ class EvoAdapter:
         fallback_executable="ServerLauncher.exe",
         needs_xvfb=True,
     )
-    min_resources = ResourceMinimums(cpu_cores=2, memory_gib=4)
+    min_resources = ResourceMinimums(cpu_cores=2, memory_mib=4096)
     default_config_path = Path("/data/server_launcher.json")
     ignored_log_markers = ("] Received Ping",)
     live = live
