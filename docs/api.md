@@ -263,6 +263,7 @@ Same routes and authentication. `status`, `logs`, `start`, `stop` and `restart` 
 {
   "tracks": [{ "id": "spa", "name": "Spa-Francorchamps", "dlc": false, "pit_boxes": 82, "max_slots": 82 }],
   "carGroups": [{ "id": "GT3", "name": "GT3", "dlc": false }],
+  "cars": [{ "id": 35, "name": "McLaren 720S GT3 Evo 2023", "carGroup": "GT3", "dlc": true }],
   "enums": { "sessionType": [{ "value": "P", "label": "Practice", "code": 0 }] },
   "limits": { "cloudLevel": { "min": 0.0, "max": 1.0 } },
   "defaults": {}
@@ -271,6 +272,7 @@ Same routes and authentication. `status`, `logs`, `start`, `stop` and `restart` 
 
 - `tracks[].id` is the value of the `track` field. `dlc` marks content that needs a paid DLC. `pit_boxes` and `max_slots` are the unique pit boxes and the private server slots from the ACC Server Admin Handbook.
 - `carGroups[].id` is the value of `carGroup`: `GT3`, `GT4`, `GT2`, `GTC`, `TCX` or `FreeForAll`.
+- `cars[].id` is the `carModel` integer that appears in the results and the server log; `carGroup` is one of `GT3`, `GT4`, `GT2`, `GTC` or `TCX`, and `dlc` marks cars that need a paid DLC.
 - `enums.sessionType`: `P` practice, `Q` qualifying, `R` race (`code` is the number the game uses in result files).
 - `limits`: the ranges `apply` enforces. `defaults`: a valid form.
 

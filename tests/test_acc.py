@@ -10,6 +10,7 @@ from pathlib import Path
 
 from agent.adapter import ApiError
 from games.acc import config_io, live, results
+from games.acc import metadata
 from games.acc.adapter import ADAPTER
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +40,16 @@ class TempDirTestCase(unittest.TestCase):
 
     def cfg(self, name: str) -> dict:
         return json.loads((self.cfg_dir / name).read_bytes().decode("utf-16"))
+
+
+class CarCatalogTests(unittest.TestCase):
+    def test_metadata_lists_cars_with_unique_ids_and_known_groups(self) -> None:
+        cars = ADAPTER.metadata()["cars"]
+        ids = [car["id"] for car in cars]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue({car["carGroup"] for car in cars} <= set(metadata.CAR_GROUP_IDS) - {"FreeForAll"})
+        self.assertEqual({"id", "name", "carGroup", "dlc"}, set(cars[0]))
+        self.assertIn(35, ids)
 
 
 class ConfigFilesTests(TempDirTestCase):
