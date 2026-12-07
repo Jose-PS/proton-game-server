@@ -41,6 +41,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("IMAGE_TAG=${IMAGE_TAG}", workflow)
         self.assertNotIn("ZINO_IMAGE_TAG", workflow)
 
+    def test_deploy_keeps_going_after_a_failed_target_and_fails_the_job(self):
+        workflow = (ROOT / ".github" / "workflows" / "image.yml").read_text(encoding="utf-8")
+
+        self.assertIn('(set -e; deploy_target "$folder" "$service")', workflow)
+        self.assertIn('[ "$failed" = 0 ] || exit 1', workflow)
+        self.assertIn("test -f docker-compose.override.yml || test -f docker-compose.yml", workflow)
+
     def test_compose_files_keep_the_simple_latest_default(self):
         expected = "image: ghcr.io/jose-ps/proton-game-server:latest"
         for name in ("docker-compose.yml", "docker-compose-race.yml", "docker-compose.winvol.yml"):

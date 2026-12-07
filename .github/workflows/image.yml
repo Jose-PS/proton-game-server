@@ -15,7 +15,7 @@ permissions:
 
 env:
   GHCR_IMAGE: ghcr.io/jose-ps/proton-game-server
-  DEPLOY_TARGETS: "acevo-server:acevo-server" # space-separated <folder in $HOME>:<compose service>
+  DEPLOY_TARGETS: "acevo-server:acevo-server acc-server:acc-server" # space-separated <folder in $HOME>:<compose service>
 
 jobs:
   publish:
@@ -110,7 +110,7 @@ jobs:
 
               echo "=== Despliegue de $service en ~/$folder ==="
               cd "$HOME/$folder"
-              test -f docker-compose.override.yml
+              test -f docker-compose.override.yml || test -f docker-compose.yml
               touch .env
 
               previous_tag=$(grep '^IMAGE_TAG=' .env | tail -n 1 | cut -d= -f2- || true)
@@ -169,6 +169,7 @@ jobs:
               fi
             }
 
+            failed=0
             for target in $DEPLOY_TARGETS; do
               folder="${target%%:*}"
               service="${target#*:}"
@@ -176,8 +177,16 @@ jobs:
                 echo "Destino de despliegue no válido: $target (formato <carpeta>:<servicio>)" >&2
                 exit 1
               fi
-              deploy_target "$folder" "$service"
+              set +e
+              (set -e; deploy_target "$folder" "$service")
+              status=$?
+              set -e
+              if [ "$status" != 0 ]; then
+                echo "Despliegue de $service fallido (código $status); se intenta el siguiente destino." >&2
+                failed=1
+              fi
             done
+            [ "$failed" = 0 ] || exit 1
 
             docker images "$image_repo" --format '{{.Repository}}:{{.Tag}}' \
               | { grep -v -x -F -f "$keep_tags" || true; } \
