@@ -19,6 +19,9 @@ _SPECTATOR = re.compile(r"connectionId \d+ enters as spectator")
 _RESET = re.compile(r"No drivers around, resetting session")
 _LAP_CLOSED = re.compile(r"CarID (\d+) : lap closed \((\d+)\)")
 _LAP = re.compile(r"Lap +carId (\d+), driverId \d+, lapTime (\d+):(\d{1,2}):(\d{3}),")
+_SESSION_CHANGED = re.compile(r"Session changed: (\w+) -> (\w+) \d+")
+_PHASE = re.compile(r"Detected sessionPhase <[^>]*> -> <([^>]+)> \((\w+)\)")
+_SESSIONS = {"Practice": "practice", "Qualifying": "qualifying", "Race": "race"}
 
 _lock = threading.Lock()
 _drivers: dict[int, dict] = {}
@@ -27,6 +30,8 @@ _open_lap: dict[int, int] = {}
 _pending: deque[tuple[str, int]] = deque(maxlen=64)
 _players = 0
 _generation = 0
+_session: str | None = None
+_phase: str | None = None
 
 
 def _clear_drivers() -> None:
@@ -59,6 +64,14 @@ def _claim_name(car_model: int) -> str:
 
 def _lap_ms(minutes: str, seconds: str, millis: str) -> int:
     return (int(minutes) * 60 + int(seconds)) * 1000 + int(millis)
+
+
+def _update_session(raw_session: str, phase: str | None) -> None:
+    global _session, _phase
+    session = _SESSIONS.get(raw_session)
+    if session is None:
+        return
+    _session, _phase = session, phase
 
 
 def _refresh_laps(car_id: int) -> None:
@@ -118,15 +131,21 @@ def consume_line(line: bytes | str, generation: int | None = None) -> None:
         elif _RESET.search(line) is not None:
             _clear_drivers()
             _pending.clear()
+        elif (hit := _SESSION_CHANGED.search(line)) is not None:
+            _update_session(hit.group(2), None)
+        elif (hit := _PHASE.search(line)) is not None:
+            _update_session(hit.group(2), hit.group(1))
 
 
 def reset() -> int:
     """Clear state and return a token for the next server-output stream."""
-    global _generation, _players
+    global _generation, _players, _session, _phase
     with _lock:
         _clear_drivers()
         _pending.clear()
         _players = 0
+        _session = None
+        _phase = None
         _generation += 1
         return _generation
 
@@ -135,5 +154,7 @@ def snapshot() -> dict:
     with _lock:
         drivers = [dict(driver) for driver in _drivers.values()]
         players = _players
+        session = _session
+        phase = _phase
     drivers.sort(key=lambda driver: driver["car_id"])
-    return {"players": players, "drivers": drivers}
+    return {"players": players, "drivers": drivers, "session": session, "phase": phase}

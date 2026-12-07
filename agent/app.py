@@ -120,7 +120,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return self._send_json(server_control.status())
             if route == "/api/server/live":
                 current = server_control.status()
-                snapshot = game.live.snapshot() if current["running"] else {"players": 0, "drivers": []}
+                idle = {"players": 0, "drivers": [], "session": None, "phase": None}
+                snapshot = game.live.snapshot() if current["running"] else idle
                 return self._send_json({"running": current["running"], **snapshot})
             if route == "/api/server/logs":
                 tail = int((parse_qs(parts.query).get("tail") or ["200"])[0] or 200)

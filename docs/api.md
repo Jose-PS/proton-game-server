@@ -44,7 +44,7 @@ Process state of the game server.
 
 ### `GET /api/server/live`
 
-Live snapshot built from the server output. When the server is stopped it is `{"running": false, "players": 0, "drivers": []}`.
+Live snapshot built from the server output. When the server is stopped it is `{"running": false, "players": 0, "drivers": [], "session": null, "phase": null}`.
 
 ```json
 {
@@ -335,11 +335,13 @@ Built from the server output. `players` counts live connections, spectators incl
   "players": 1,
   "drivers": [
     { "car_id": 1001, "name": "Driver", "car": 35, "number": 93, "laps": 0, "last_lap_ms": null, "best_lap_ms": null }
-  ]
+  ],
+  "session": "qualifying",
+  "phase": "waiting for drivers"
 }
 ```
 
-`car_id` is the server's `carId`, `car` its `carModel` (see the handbook's car model list) and drivers are sorted by `car_id`.
+`car_id` is the server's `carId`, `car` its `carModel` (see the handbook's car model list) and drivers are sorted by `car_id`. `session` is `practice`, `qualifying` or `race`, taken from the last `Session changed: <X> -> <Y>` or `Detected sessionPhase … (<Tipo>)` line; `phase` is the text of the `<…>` after the arrow in the last `Detected sessionPhase` line (`waiting for drivers`, `pre session`, `session`…) and is `null` right after a session change until the next phase line. Both are `null` until accServer reports a session, and after the server stops.
 
 ### `GET /api/server/events`
 

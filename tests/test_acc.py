@@ -36,6 +36,14 @@ LAP_SAMPLE = [
     "282361: Lap carId 1001, driverId 0, lapTime 1:35:315, timestampMS 282283.000000, flags: %d1, S1 0:31:967, S2 0:31:625, S3 0:31:722, fuel 57.000000, hasCut",
 ]
 CAR_1002_LINE = "958966: Creating new car connection: carId 1002, carModel 35, raceNumber #7"
+SESSION_LINES = [
+    "243: Session changed: Qualifying -> Qualifying 0",
+    "243: Detected sessionPhase <waiting for drivers> -> <waiting for drivers> (Qualifying)",
+    "958966: Detected sessionPhase <waiting for drivers> -> <pre session> (Practice)",
+    "961967: Detected sessionPhase <session> -> <session> (Practice)",
+    "1528261: Session changed: Race -> Practice 0",
+    "1301551: Detected sessionPhase <session> -> <waiting for drivers> (Practice)",
+]
 
 
 def lap_lines(car_id: int, lap_ms: int, cut: bool) -> list[str]:
@@ -226,7 +234,7 @@ class LiveTests(unittest.TestCase):
     def test_tracks_players_spectators_and_drivers_without_steam_id(self) -> None:
         for line in LIVE_LINES[:2]:
             live.consume_line(line)
-        self.assertEqual(live.snapshot(), {"players": 1, "drivers": []})
+        self.assertEqual(live.snapshot(), {"players": 1, "drivers": [], "session": None, "phase": None})
         for line in LIVE_LINES[2:]:
             live.consume_line(line.encode())
         snapshot = live.snapshot()
@@ -252,13 +260,47 @@ class LiveTests(unittest.TestCase):
             live.consume_line(line)
         for line in LEAVE_LINES[:3]:
             live.consume_line(line)
-        self.assertEqual(live.snapshot(), {"players": 0, "drivers": []})
+        self.assertEqual(live.snapshot(), {"players": 0, "drivers": [], "session": None, "phase": None})
 
     def test_unknown_lines_and_stale_generations_are_ignored(self) -> None:
         live.consume_line("1: Server was running late for 3 step(s), not enough CPU power")
         stale = live.reset() - 1
         live.consume_line(LIVE_LINES[1], stale)
-        self.assertEqual(live.snapshot(), {"players": 0, "drivers": []})
+        self.assertEqual(live.snapshot(), {"players": 0, "drivers": [], "session": None, "phase": None})
+
+    def session_state(self) -> tuple[str | None, str | None]:
+        snapshot = live.snapshot()
+        return snapshot["session"], snapshot["phase"]
+
+    def test_session_and_phase_follow_the_last_log_line(self) -> None:
+        for line in SESSION_LINES[:2]:
+            live.consume_line(line)
+        self.assertEqual(self.session_state(), ("qualifying", "waiting for drivers"))
+        for line in SESSION_LINES[2:4]:
+            live.consume_line(line)
+        self.assertEqual(self.session_state(), ("practice", "session"))
+        live.consume_line(SESSION_LINES[4])
+        self.assertEqual(self.session_state(), ("practice", None))
+        live.consume_line(SESSION_LINES[5])
+        self.assertEqual(self.session_state(), ("practice", "waiting for drivers"))
+
+    def test_reset_clears_session_and_phase(self) -> None:
+        for line in SESSION_LINES:
+            live.consume_line(line)
+        live.reset()
+        self.assertEqual(self.session_state(), (None, None))
+
+    def test_unknown_session_names_and_partial_phase_lines_are_ignored(self) -> None:
+        for line in SESSION_LINES[:2]:
+            live.consume_line(line)
+        for line in (
+            "1: Session changed: Race -> Lobby 0",
+            "1: Detected sessionPhase <a> -> <b> (Warmup)",
+            "1: Detected sessionPhase <a> -> <b>",
+            "1: Detected sessionPhase <a> -> <> (Race)",
+        ):
+            live.consume_line(line)
+        self.assertEqual(self.session_state(), ("qualifying", "waiting for drivers"))
 
 
 class LapTimeTests(unittest.TestCase):
