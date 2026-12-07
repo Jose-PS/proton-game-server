@@ -43,8 +43,8 @@ class StartupUpdateTests(unittest.TestCase):
         start_source = START_SCRIPT.read_text()
         run_server_source = RUN_SERVER_SCRIPT.read_text()
 
-        self.assertIn("/opt/acevo/scripts/update.sh", start_source)
-        self.assertNotIn("/opt/acevo/scripts/update.sh", run_server_source)
+        self.assertIn("/opt/game-server/scripts/update.sh", start_source)
+        self.assertNotIn("/opt/game-server/scripts/update.sh", run_server_source)
         self.assertNotIn("AUTO_UPDATE", run_server_source)
         self.assertIn("cleanup_wine", run_server_source)
         self.assertIn('"${WINE_SERVER_BIN}" -k', run_server_source)
@@ -75,9 +75,9 @@ class StartupUpdateTests(unittest.TestCase):
         source = START_SCRIPT.read_text()
         main = source.split("main() {", 1)[1]
 
-        self.assertIn("python3 -m dashboard.mods", source)
+        self.assertIn("python3 -m agent.mods", source)
         self.assertLess(main.index("run_server_update_if_enabled"), main.index("prepare_mod_storage"))
-        self.assertLess(main.index("prepare_mod_storage"), main.index("exec python3 -m dashboard"))
+        self.assertLess(main.index("prepare_mod_storage"), main.index("exec python3 -m agent"))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,10 @@
 FROM steamcmd/steamcmd:ubuntu-24
 
+LABEL org.opencontainers.image.title="proton-game-server" \
+    org.opencontainers.image.description="HTTP agent that runs Windows-only dedicated game servers on Linux under Proton, controlled through an API" \
+    org.opencontainers.image.source="https://github.com/jose-ps/proton-game-server" \
+    org.opencontainers.image.licenses="MIT"
+
 RUN dpkg --add-architecture i386 \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -45,11 +50,11 @@ RUN dpkg --add-architecture i386 \
 
 WORKDIR /data
 
-ENV PYTHONPATH=/opt/acevo
+ENV PYTHONPATH=/opt/game-server
 EXPOSE 8090
 
-COPY config/ /opt/acevo/config/
-COPY dashboard/ /opt/acevo/dashboard/
-COPY --chmod=755 scripts/ /opt/acevo/scripts/
+COPY agent/ /opt/game-server/agent/
+COPY games/ /opt/game-server/games/
+COPY --chmod=755 scripts/ /opt/game-server/scripts/
 
-ENTRYPOINT ["/opt/acevo/scripts/start.sh"]
+ENTRYPOINT ["/opt/game-server/scripts/start.sh"]

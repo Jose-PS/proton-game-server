@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_ID=4564210
+GAME_ENV="$(python3 -m agent.game_env)" || exit 1
+eval "${GAME_ENV}"
+
+APP_ID="${GAME_STEAM_APP_ID}"
 SERVER_INSTALL_DIR=/data/server
-STEAM_PLATFORM_TYPE=windows
+STEAM_PLATFORM_TYPE="${GAME_STEAM_PLATFORM}"
 
 STEAM_USERNAME="${STEAM_USERNAME:-}"
 STEAM_PASSWORD="${STEAM_PASSWORD:-}"
@@ -34,7 +37,9 @@ print_hints() {
       ;;
     8)
       echo "Hint: Missing entitlement/subscription for app ${APP_ID}." >&2
-      echo "Owning app 3058630 does not always include dedicated server app ${APP_ID}." >&2
+      if [[ -n "${GAME_STEAM_ENTITLEMENT_HINT}" ]]; then
+        echo "${GAME_STEAM_ENTITLEMENT_HINT}" >&2
+      fi
       ;;
   esac
 }

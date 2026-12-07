@@ -1,4 +1,4 @@
-"""Persistent SQLite store for AC EVO server log lines, exposed by id cursor."""
+"""Persistent SQLite store for game server log lines, exposed by id cursor."""
 
 from __future__ import annotations
 
@@ -9,10 +9,12 @@ import sqlite3
 import sys
 import threading
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
-DB_PATH = Path(os.environ.get("ACEVO_EVENTS_DB", "/data/events.sqlite"))
-IGNORED_MARKER = "] Received Ping"
+from . import registry
+
+DB_PATH = Path(os.environ.get("EVENTS_DB", "/data/events.sqlite"))
 DEFAULT_LIMIT = 1000
 MAX_LIMIT = 5000
 BATCH_SIZE = 500
@@ -50,8 +52,8 @@ def _normalize(line: str | bytes) -> str:
     return line.rstrip("\r\n")
 
 
-def _accepted(line: str) -> bool:
-    return bool(line.strip()) and IGNORED_MARKER not in line
+def _accepted(line: str, ignored_markers: tuple[str, ...]) -> bool:
+    return bool(line.strip()) and not any(marker in line for marker in ignored_markers)
 
 
 def _hash(line: str) -> str:
@@ -60,7 +62,7 @@ def _hash(line: str) -> str:
 
 def _report(action: str, exc: Exception) -> None:
     try:
-        sys.stderr.write(f"[dashboard] event store {action} failed: {exc}\n")
+        sys.stderr.write(f"[agent] event store {action} failed: {exc}\n")
         sys.stderr.flush()
     except Exception:  # noqa: BLE001
         pass
@@ -129,7 +131,7 @@ def _ensure_writer() -> None:
 def record(line: str | bytes) -> bool:
     global _pending
     text = _normalize(line)
-    if not _accepted(text):
+    if not _accepted(text, registry.active().ignored_log_markers):
         return False
     _ensure_writer()
     with _cond:
@@ -149,12 +151,13 @@ def flush(timeout: float = FLUSH_TIMEOUT_SECONDS) -> bool:
     return True
 
 
-def import_lines(lines) -> int:
+def import_lines(lines: Iterable[str | bytes]) -> int:
     flush()
+    ignored_markers = registry.active().ignored_log_markers
     accepted = []
     for raw in lines:
         text = _normalize(raw)
-        if _accepted(text):
+        if _accepted(text, ignored_markers):
             accepted.append(text)
     if not accepted:
         return 0

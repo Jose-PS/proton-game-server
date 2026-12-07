@@ -7,8 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from dashboard import config_io, mods
-from scripts import kspkg, launch_payloads
+from games.evo import config_io, kspkg, launch_payloads, mods
 
 
 def _varint(value: int) -> bytes:
@@ -175,8 +174,8 @@ class ModCatalogTests(unittest.TestCase):
                 car_name="Manthey Test",
             )
             environment = {
-                "ACEVO_MODS_DIR": str(mods_dir),
-                "ACEVO_SERVER_INSTALL_DIR": str(root / "server"),
+                "EVO_MODS_DIR": str(mods_dir),
+                "SERVER_INSTALL_DIR": str(root / "server"),
             }
             with patch.dict(os.environ, environment, clear=False):
                 config = launch_payloads.load_config()
@@ -212,7 +211,7 @@ class ModCatalogTests(unittest.TestCase):
             write_kspkg(server_dir / "content.kspkg", ("preset_695b_mech_1",))
             with patch.dict(
                 os.environ,
-                {"ACEVO_SERVER_INSTALL_DIR": str(server_dir), "ACEVO_MODS_DIR": str(mods_dir)},
+                {"SERVER_INSTALL_DIR": str(server_dir), "EVO_MODS_DIR": str(mods_dir)},
                 clear=False,
             ):
                 config = launch_payloads.load_config()
@@ -226,7 +225,7 @@ class ModCatalogTests(unittest.TestCase):
             write_kspkg(root / "one.kspkg", ("preset_shared",))
             write_kspkg(root / "two.kspkg", ("preset_shared",))
             write_kspkg(root / "ready.kspkg", ("preset_ready",))
-            with patch.dict(os.environ, {"ACEVO_MODS_DIR": str(root)}, clear=False):
+            with patch.dict(os.environ, {"EVO_MODS_DIR": str(root)}, clear=False):
                 config = launch_payloads.load_config()
                 server_doc, _season_doc, _warnings = launch_payloads.build_documents({"EVENT_CARS": "all"})
 
@@ -248,8 +247,8 @@ class ModCatalogTests(unittest.TestCase):
                 car_name="Unselected Test",
             )
             environment = {
-                "ACEVO_MODS_DIR": str(mods_dir),
-                "ACEVO_SERVER_INSTALL_DIR": str(root / "server"),
+                "EVO_MODS_DIR": str(mods_dir),
+                "SERVER_INSTALL_DIR": str(root / "server"),
             }
             with patch.dict(os.environ, environment, clear=False):
                 config = launch_payloads.load_config()
@@ -477,7 +476,7 @@ class ModManagerTests(unittest.TestCase):
 
             with (
                 source.open("rb") as stream,
-                patch.dict(os.environ, {"ACEVO_MODS_DIR": str(target)}, clear=False),
+                patch.dict(os.environ, {"EVO_MODS_DIR": str(target)}, clear=False),
                 patch.object(mods, "_server_running", return_value=False),
             ):
                 result = mods.upload(
@@ -539,7 +538,7 @@ class ModManagerTests(unittest.TestCase):
             companion.write_text('{"preserved": true}', encoding="utf-8")
             config_path = root / "server_launcher.json"
 
-            with patch.dict(os.environ, {"ACEVO_MODS_DIR": str(target)}, clear=True):
+            with patch.dict(os.environ, {"EVO_MODS_DIR": str(target)}, clear=True):
                 config = launch_payloads.load_config()
                 form = config_io.launcher_to_form({}, config)
                 form["cars"] = [
@@ -549,7 +548,7 @@ class ModManagerTests(unittest.TestCase):
                 config_path.write_text(json.dumps(config_io.form_to_launcher(form, config)), encoding="utf-8")
 
             with (
-                patch.dict(os.environ, {"ACEVO_MODS_DIR": str(target)}, clear=True),
+                patch.dict(os.environ, {"EVO_MODS_DIR": str(target)}, clear=True),
                 patch.object(mods, "_server_running", return_value=False),
             ):
                 result = mods.delete(package.name, config_path, target)
@@ -592,7 +591,7 @@ class ModManagerTests(unittest.TestCase):
             config_path.touch()
 
             with (
-                patch.dict(os.environ, {"ACEVO_MODS_DIR": str(root)}, clear=True),
+                patch.dict(os.environ, {"EVO_MODS_DIR": str(root)}, clear=True),
                 patch.object(mods, "_server_running", return_value=False),
             ):
                 result = mods.delete(package.name, config_path, root)
@@ -607,7 +606,7 @@ class ModLauncherFormTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             write_kspkg(root / "form.kspkg", ("preset_form_mod",))
-            with patch.dict(os.environ, {"ACEVO_MODS_DIR": str(root)}, clear=False):
+            with patch.dict(os.environ, {"EVO_MODS_DIR": str(root)}, clear=False):
                 config = launch_payloads.load_config()
                 form = config_io.launcher_to_form({}, config)
                 form["cars"] = [{"name": "preset_form_mod", "is_selected": True}]

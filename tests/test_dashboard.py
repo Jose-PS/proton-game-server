@@ -1,4 +1,3 @@
-import base64
 import io
 import json
 import os
@@ -12,8 +11,14 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
-from dashboard import app, config_io, event_store, live, metadata, mods, server_control
-from scripts import launch_payloads
+from agent import __main__ as dashboard_main
+from agent import app, event_store, registry, server_control
+from games.evo import config_io, launch_payloads, live, metadata, mods
+
+registry.activate("evo")
+
+TOKEN = "k" * 40
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 FIXTURE = Path(__file__).parent / "fixtures" / "server_launcher_windows_sample.json"
 FIXTURE_0_9 = Path(__file__).parent / "fixtures" / "server_launcher_windows_0_9_sample.json"
@@ -21,6 +26,10 @@ FIXTURE_0_9 = Path(__file__).parent / "fixtures" / "server_launcher_windows_0_9_
 
 def load_fixture():
     return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+def validate(form, env=None):
+    return config_io._validate_doc(config_io.form_to_launcher(form), env)
 
 
 def summary(result):
@@ -68,7 +77,7 @@ class MetadataTests(unittest.TestCase):
 class RoundTripTests(unittest.TestCase):
     def test_windows_file_round_trips_without_warnings(self):
         form = config_io.launcher_to_form(load_fixture())
-        result = config_io.validate(form)
+        result = validate(form)
         self.assertEqual(result["warnings"], [])
 
     def test_selected_cars_and_tuning_preserved(self):
@@ -82,7 +91,7 @@ class RoundTripTests(unittest.TestCase):
 
     def test_validate_reports_selected_car_count(self):
         form = config_io.launcher_to_form(load_fixture())
-        server_summary, _ = summary(config_io.validate(form))
+        server_summary, _ = summary(validate(form))
         self.assertEqual(server_summary["car_count"], 2)
 
     def test_race_laps_mode_detected(self):
@@ -90,7 +99,7 @@ class RoundTripTests(unittest.TestCase):
         race = form["sessions"]["race"]
         self.assertEqual(race["duration_type"], launch_payloads.MAPPINGS["duration_type"]["laps"])
         self.assertEqual(race["laps"], 12)
-        _, season = summary(config_io.validate(form))
+        _, season = summary(validate(form))
         self.assertEqual(season["durations"]["race"], 12)  # laps, not seconds
 
     def test_official_0_9_file_imports_without_assuming_mandatory_enabled(self):
@@ -220,7 +229,7 @@ class FormToLauncherTests(unittest.TestCase):
         reloaded = config_io.launcher_to_form(doc)["sessions"]["race"]
         self.assertTrue(reloaded["mandatory_pitstop_enabled"])
         self.assertEqual(reloaded["mandatory_pitstop_window_seconds"], 1800)
-        result = config_io.validate(form)
+        result = validate(form)
         self.assertEqual(result["warnings"], [])
 
     def test_mandatory_pitstop_extension_is_disabled_for_ineligible_race(self):
@@ -249,24 +258,6 @@ class FormToLauncherTests(unittest.TestCase):
         self.assertEqual(doc["Server"]["MaxPlayersLimit"], track["max_pit_slot"])
 
 
-class SaveLoadTests(unittest.TestCase):
-    def test_save_writes_file_that_round_trips(self):
-        import tempfile
-
-        form = config_io.launcher_to_form(load_fixture())
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "nested" / "server_launcher.json"
-            result = config_io.save(form, path)
-            self.assertTrue(path.exists())
-            self.assertEqual(result["warnings"], [])
-            reloaded = config_io.load_saved(path)
-            self.assertEqual(reloaded["server"]["server_name"], form["server"]["server_name"])
-            self.assertEqual(reloaded["event"]["track"], form["event"]["track"])
-
-    def test_load_saved_missing_file_returns_none(self):
-        self.assertIsNone(config_io.load_saved(Path("does-not-exist-12345.json")))
-
-
 class ConfigSourceTests(unittest.TestCase):
     def practice_form(self, server_name="Dashboard Server"):
         form = config_io.launcher_to_form({})
@@ -282,8 +273,8 @@ class ConfigSourceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "server_launcher.json"
             env = {"SERVER_NAME": "ENV Server"}
-            saved = config_io.save(self.practice_form(), path, env=env)
-            self.assertEqual(saved["config_source"], "env")
+            config_io._atomic_write_json(path, config_io.form_to_launcher(self.practice_form()))
+            self.assertEqual(config_io.config_source_info(path, env)["config_source"], "env")
             self.assertFalse(config_io.config_state_path(path).exists())
 
             applied = config_io.apply(self.practice_form(), path, env=env)
@@ -312,7 +303,7 @@ class ConfigSourceTests(unittest.TestCase):
             "PRACTICE_DURATION_MINUTES": "1",
             "QUALIFY_DURATION_MINUTES": "1",
         }
-        result = config_io.validate(form, env=env)
+        result = validate(form, env=env)
 
         self.assertEqual(
             result["env_conflicts"],
@@ -331,7 +322,7 @@ class ConfigSourceTests(unittest.TestCase):
     def test_equal_aliases_and_converted_duration_do_not_conflict(self):
         form = self.practice_form()
         selected = next(car["name"] for car in form["cars"] if car["is_selected"])
-        result = config_io.validate(
+        result = validate(
             form,
             env={
                 "SERVER_NAME": "Dashboard Server",
@@ -356,59 +347,12 @@ class ConfigSourceTests(unittest.TestCase):
     def test_apply_restores_previous_file_when_priority_write_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "server_launcher.json"
-            config_io.save(self.practice_form("Before"), path, env={})
+            config_io.apply(self.practice_form("Before"), path, env={})
             before = path.read_bytes()
             with patch.object(config_io, "set_config_source", return_value={"ok": False, "error": "state failed"}):
                 with self.assertRaisesRegex(OSError, "state failed"):
                     config_io.apply(self.practice_form("After"), path, env={})
             self.assertEqual(path.read_bytes(), before)
-
-
-class ProfilesTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.cfg_path = self.tmp / "server_launcher.json"
-
-    def _form(self, server_name="Race Night"):
-        form = config_io.launcher_to_form(load_fixture())
-        form["server"]["server_name"] = server_name
-        return form
-
-    def test_save_list_load_delete_round_trip(self):
-        form = self._form("Race Night")
-        result = config_io.save_profile("Race Night", form, self.cfg_path)
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["warnings"], [])
-
-        profiles = config_io.list_profiles(self.cfg_path)
-        self.assertEqual([p["name"] for p in profiles], ["Race Night"])
-        self.assertEqual(profiles[0]["server_name"], "Race Night")
-
-        loaded = config_io.load_profile("Race Night", self.cfg_path)
-        self.assertEqual(loaded["server"]["server_name"], "Race Night")
-        self.assertEqual(loaded["event"]["track"], form["event"]["track"])
-        selected_saved = {c["name"] for c in form["cars"] if c["is_selected"]}
-        selected_loaded = {c["name"] for c in loaded["cars"] if c["is_selected"]}
-        self.assertEqual(selected_loaded, selected_saved)
-
-        self.assertTrue(config_io.delete_profile("Race Night", self.cfg_path)["ok"])
-        self.assertEqual(config_io.list_profiles(self.cfg_path), [])
-        self.assertIsNone(config_io.load_profile("Race Night", self.cfg_path))
-
-    def test_list_empty_without_dir(self):
-        self.assertEqual(config_io.list_profiles(self.cfg_path), [])
-
-    def test_safe_profile_name_strips_traversal(self):
-        self.assertIsNone(config_io._safe_profile_name(""))
-        self.assertIsNone(config_io._safe_profile_name(".."))
-        self.assertEqual(config_io._safe_profile_name("a/b"), "ab")
-        self.assertNotIn("/", config_io._safe_profile_name("../evil"))
-        self.assertNotIn("\\", config_io._safe_profile_name("a\\b"))
-
-    def test_save_invalid_name_errors(self):
-        self.assertFalse(config_io.save_profile("..", self._form(), self.cfg_path)["ok"])
-        self.assertFalse(config_io.save_profile("/", self._form(), self.cfg_path)["ok"])
 
 
 class RuntimeFormTests(unittest.TestCase):
@@ -745,233 +689,96 @@ class ServerControlTests(unittest.TestCase):
         self.assertEqual(server_control.LOG_FILE.read_bytes(), b"")
 
 
-class BasicAuthTests(unittest.TestCase):
-    def header(self, user, password):
-        token = base64.b64encode(f"{user}:{password}".encode()).decode()
-        return f"Basic {token}"
+class StartupTests(unittest.TestCase):
+    def run_main(self, env):
+        stderr = io.StringIO()
+        with patch.dict(os.environ, env, clear=True), patch.object(app.sys, "stderr", stderr):
+            with patch.object(app, "serve") as serve:
+                code = dashboard_main.main([])
+        return code, stderr.getvalue(), serve
 
-    def test_no_password_is_public(self):
-        self.assertTrue(app.check_basic_auth(None, "admin", ""))
+    def test_refuses_to_start_without_token(self):
+        code, error, serve = self.run_main({})
+        self.assertEqual(code, 1)
+        self.assertIn("API_TOKEN", error)
+        serve.assert_not_called()
 
-    def test_correct_credentials(self):
-        self.assertTrue(app.check_basic_auth(self.header("admin", "s3cret"), "admin", "s3cret"))
+    def test_refuses_to_start_with_short_token(self):
+        code, error, serve = self.run_main({"API_TOKEN": "k" * (app.MIN_TOKEN_LENGTH - 1)})
+        self.assertEqual(code, 1)
+        self.assertIn("32", error)
+        serve.assert_not_called()
 
-    def test_wrong_password_rejected(self):
-        self.assertFalse(app.check_basic_auth(self.header("admin", "nope"), "admin", "s3cret"))
-
-    def test_missing_header_rejected(self):
-        self.assertFalse(app.check_basic_auth(None, "admin", "s3cret"))
-
-    def test_malformed_header_rejected(self):
-        self.assertFalse(app.check_basic_auth("Bearer xyz", "admin", "s3cret"))
-
-
-class FrontendStaticTests(unittest.TestCase):
-    def test_mandatory_pitstop_controls_apply_eligibility_and_disabled_states(self):
-        source = (Path(__file__).parents[1] / "dashboard" / "static" / "app.js").read_text(encoding="utf-8")
-        self.assertIn("Mandatory pitstop (timed races over 20 minutes)", source)
-        self.assertIn("Mandatory pitstop requires refuelling", source)
-        self.assertIn("Mandatory pitstop requires tyre change", source)
-        self.assertIn("Mandatory pitstop window [sec]", source)
-        self.assertIn("const mandatoryEligible = timedRace && Number(s.length_sec) > 1200", source)
-        self.assertIn("{ disabled: !mandatoryEligible }", source)
-        self.assertIn("{ disabled: !mandatoryEnabled }", source)
-
-    def test_configuration_priority_flow_is_explicit_and_preflights_apply(self):
-        static = Path(__file__).parents[1] / "dashboard" / "static"
-        html = (static / "index.html").read_text(encoding="utf-8")
-        source = (static / "app.js").read_text(encoding="utf-8")
-        self.assertIn('id="config-priority"', html)
-        self.assertIn('id="config-priority-value"', html)
-        self.assertIn('class="topbar-statuses"', html)
-        self.assertNotIn('id="config-priority-switch"', html)
-        self.assertNotIn('id="config-priority"', html.split('<main id="config-view"', 1)[1])
-        self.assertIn('configSource === "dashboard" ? "env" : "dashboard"', source)
-        self.assertIn('byId("config-priority").addEventListener("click", switchConfigSource)', source)
-        self.assertIn("Use ENV priority", source)
-        self.assertIn('api.post("/api/validate", { form })', source)
-        self.assertIn('api.post("/api/server/apply", { form })', source)
-        self.assertNotIn("const saved = await doSave();", source)
-
-    def test_cars_bulk_selection_uses_master_checkbox_only(self):
-        source = (Path(__file__).parents[1] / "dashboard" / "static" / "app.js").read_text(encoding="utf-8")
-        self.assertIn("Select all shown", source)
-        self.assertIn("Categories · hiding clears selection", source)
-        self.assertIn("cars-list-header", source)
-        self.assertIn("name.title = car.display_name", source)
-        self.assertIn('nameWrap.className = "car-info"', source)
-        self.assertIn('nameText.className = "car-name-text"', source)
-        self.assertIn("No selected cars match the current filters.", source)
-        self.assertIn("No cars match this search.", source)
-        self.assertIn("carPerformanceLabel(car, META.categories)", source)
-        self.assertIn("if (carFilters.onlySelected && !cb.checked) renderCarList();", source)
-        self.assertNotIn("Select none", source)
-
-    def test_class_filters_and_track_memory_are_wired(self):
-        source = (Path(__file__).parents[1] / "dashboard" / "static" / "app.js").read_text(encoding="utf-8")
-        self.assertIn("classes: new Set()", source)
-        self.assertIn("META.categories.class", source)
-        self.assertIn("lastTrackPerMode", source)
-        self.assertIn("preferredTrack", source)
-        self.assertIn("categoryFilterDefaults(META.categories, META.cars)", source)
-        self.assertNotIn("applyCategorySelection", source)
-        self.assertNotIn("selectedByCategoryFilters", source)
-        self.assertIn("deselectCarsInCategory(META.cars, carState, kind, opt.value)", source)
-        self.assertIn('deselectCarsInCategory(META.cars, carState, "mod", "mod")', source)
-        self.assertIn("setVisibleCarSelection(shown, carState, value)", source)
-        self.assertIn('const CAR_WORKSPACE_STORAGE_KEY = "acevo-car-workspace"', source)
-        self.assertIn("sessionStorage.setItem(", source)
-        self.assertIn("restoreCarWorkspace(activeConfigPath)", source)
-        self.assertIn('"Categories · search covers all cars"', source)
-        self.assertIn("if (searchActive()) return matchesCarSearch(car, carFilters.text);", source)
-        self.assertIn("const categoriesChanged = cb.checked && ensureCarCategoryVisible(car);", source)
-        self.assertIn('span.textContent = "Mod"', source)
-        self.assertIn("sortCarsByDisplayName", source)
-        self.assertNotIn("SESSION_PRESETS", source)
-
-    def test_car_filter_layout_has_stable_dimensions(self):
-        source = (Path(__file__).parents[1] / "dashboard" / "static" / "theme.css").read_text(encoding="utf-8")
-        self.assertIn("grid-template-columns: repeat(3, minmax(0, 1fr))", source)
-        self.assertIn("grid-template-columns: repeat(7, max-content)", source)
-        self.assertIn("@container (max-width: 540px)", source)
-        self.assertNotIn(".category-column", source)
-        self.assertNotIn(".category-title", source)
-        self.assertIn("scrollbar-gutter: stable", source)
-        self.assertIn("grid-template-columns: auto minmax(0, 1fr) 72px 72px", source)
-        self.assertIn("overflow-x: hidden", source)
-        self.assertIn("height: 460px", source)
-        self.assertIn(".car-name-text", source)
-        self.assertIn("flex: 1 1 auto", source)
-        self.assertIn(".car-mod-badge", source)
-        self.assertIn("flex: 0 0 auto", source)
-
-    def test_mobile_dashboard_breakpoint_exists(self):
-        static = Path(__file__).parents[1] / "dashboard" / "static"
-        css = (static / "theme.css").read_text(encoding="utf-8")
-        html = (static / "index.html").read_text(encoding="utf-8")
-        app_js = (static / "app.js").read_text(encoding="utf-8")
-
-        self.assertIn("@media (max-width: 600px)", css)
-        self.assertIn("@media (max-width: 420px)", css)
-        self.assertIn("grid-template-columns: auto minmax(0, 1fr) 60px 60px", css)
-        self.assertIn("grid-template-columns: repeat(6, minmax(0, 1fr))", css)
-        self.assertIn("safe-area-inset-top", css)
-        self.assertIn("mobile-card-toggle", css)
-        self.assertEqual(html.count('data-mobile-section="'), 5)
-        self.assertIn("card.dataset.mobileSection = `session-${key}`", app_js)
-        self.assertIn("acevo-mobile-sections", app_js)
-        self.assertNotIn("dirty-change-bar", html)
-
-    def test_live_tab_polls_only_while_active(self):
-        static = Path(__file__).parents[1] / "dashboard" / "static"
-        css = (static / "theme.css").read_text(encoding="utf-8")
-        html = (static / "index.html").read_text(encoding="utf-8")
-        app_js = (static / "app.js").read_text(encoding="utf-8")
-
-        self.assertIn('id="tab-live"', html)
-        self.assertIn('id="live-view"', html)
-        self.assertIn("/api/server/live", app_js)
-        self.assertIn("liveTimer = setInterval(refreshLive, 4000)", app_js)
-        self.assertIn('if (view === "live") startLivePolling()', app_js)
-        self.assertIn("else stopLivePolling()", app_js)
-        self.assertIn(".live-driver-row", css)
-        self.assertIn("grid-template-columns: 32px repeat(3, minmax(0, 1fr))", css)
-        self.assertIn("liveCarDisplayName", app_js)
-        self.assertIn(".live-driver-head span:nth-child(n + 4)", css)
-        self.assertIn("font-variant-numeric: tabular-nums", css)
-
-    def test_mods_tab_is_kspkg_only_and_contains_client_instructions(self):
-        static = Path(__file__).parents[1] / "dashboard" / "static"
-        css = (static / "theme.css").read_text(encoding="utf-8")
-        html = (static / "index.html").read_text(encoding="utf-8")
-        app_js = (static / "app.js").read_text(encoding="utf-8")
-        dashboard_logic = (static / "dashboard_logic.mjs").read_text(encoding="utf-8")
-
-        self.assertIn('id="tab-mods"', html)
-        self.assertIn('id="mods-view"', html)
-        self.assertIn('<ol class="mods-help">', html)
-        self.assertIn('accept=".kspkg"', html)
-        self.assertIn("<span>Size</span>", html)
-        self.assertIn("asks before stopping it", html)
-        self.assertIn("The car and its variants are", html)
-        self.assertIn("open the Configuration tab", html)
-        self.assertIn("<h2>Cars</h2>", html)
-        self.assertNotIn("Car Restrictions", html)
-        self.assertIn("As a client, every driver", html)
-        self.assertIn(r"%USERPROFILE%\Saved Games\ACE\mods", html)
-        self.assertNotIn('accept=".json"', html)
-        self.assertNotIn("quota", html.lower())
-        self.assertIn('fetch("/api/mods/upload/start"', app_js)
-        self.assertIn("/api/mods/upload/chunk?upload_id=", app_js)
-        self.assertIn("/api/mods/upload/status?upload_id=", app_js)
-        self.assertIn('request.upload.addEventListener("progress"', app_js)
-        self.assertIn("Resuming upload at", app_js)
-        self.assertIn("The web proxy rejected the upload chunk", dashboard_logic)
-        self.assertIn(".mod-upload-label.error", css)
-        self.assertIn("removed from the active configuration automatically", app_js)
-        self.assertIn("async function modServerIsRunning()", app_js)
-        self.assertIn("async function stopServerForModChange()", app_js)
-        self.assertIn('result = await api.post("/api/server/stop")', app_js)
-        self.assertIn("Stop server and install mod", app_js)
-        self.assertIn("Stop server and delete mod", app_js)
-        self.assertIn("input.disabled = modMutationActive", app_js)
-        self.assertIn("deleteButton.disabled = modMutationActive", app_js)
-        self.assertIn("matchesPiFilter", app_js)
-        self.assertIn(".mods-row", css)
-        self.assertIn("@media (min-width: 1101px)", css)
-        self.assertIn("height: 540px", css)
+    def test_starts_with_valid_token(self):
+        code, _error, serve = self.run_main({"API_TOKEN": TOKEN, "GAME": "evo"})
+        self.assertEqual(code, 0)
+        serve.assert_called_once()
 
 
 class HttpIntegrationTests(unittest.TestCase):
-    def make(self, password, config_path=Path("nonexistent.json")):
-        config = app.DashboardConfig(config_path=config_path, user="admin", password=password)
+    def make(self, config_path=Path("nonexistent.json")):
+        config = app.DashboardConfig(config_path=config_path, token=TOKEN)
         httpd = app.make_server(config, host="127.0.0.1", port=0)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
         return httpd, httpd.server_address[1]
 
-    def get(self, port, path, auth=None):
-        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
-        if auth:
-            token = base64.b64encode(auth.encode()).decode()
-            req.add_header("Authorization", f"Basic {token}")
-        return urllib.request.urlopen(req, timeout=5)
+    def get(self, port, path, headers=AUTH):
+        return urllib.request.urlopen(
+            urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers), timeout=5
+        )
 
-    def post(self, port, path, body, auth=None):
-        headers = {"Content-Type": "application/json"}
-        if auth:
-            token = base64.b64encode(auth.encode()).decode()
-            headers["Authorization"] = f"Basic {token}"
+    def post(self, port, path, body, headers=AUTH):
         request = urllib.request.Request(
             f"http://127.0.0.1:{port}{path}",
             data=json.dumps(body).encode(),
-            headers=headers,
+            headers={"Content-Type": "application/json", **headers},
             method="POST",
         )
         return urllib.request.urlopen(request, timeout=5)
 
-    def test_requires_auth_when_password_set(self):
-        httpd, port = self.make("s3cret")
+    def test_rejects_missing_or_wrong_token_and_accepts_the_right_one(self):
+        httpd, port = self.make()
         try:
+            bad_headers = (
+                {},
+                {"Authorization": "Bearer " + "x" * 40},
+                {"Authorization": f"Basic {TOKEN}"},
+                {"Authorization": TOKEN},
+            )
+            for headers in bad_headers:
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    self.get(port, "/api/metadata", headers=headers)
+                self.assertEqual(ctx.exception.code, 401, headers)
+                self.assertEqual(ctx.exception.headers.get("WWW-Authenticate"), "Bearer")
+                self.assertEqual(json.loads(ctx.exception.read()), {"error": "authentication required"})
+                ctx.exception.close()
+
             with self.assertRaises(urllib.error.HTTPError) as ctx:
-                self.get(port, "/api/metadata")
+                self.post(port, "/api/server/stop", {}, headers={})
             self.assertEqual(ctx.exception.code, 401)
-            self.assertIn("Basic", ctx.exception.headers.get("WWW-Authenticate", ""))
             ctx.exception.close()
 
-            with self.get(port, "/api/metadata", auth="admin:s3cret") as resp:
+            with self.get(port, "/api/metadata") as resp:
                 self.assertEqual(resp.status, 200)
-                body = json.loads(resp.read())
-            self.assertIn("cars", body)
+                self.assertIn("cars", json.loads(resp.read()))
         finally:
             httpd.shutdown()
             httpd.server_close()
 
-    def test_public_when_password_empty(self):
-        httpd, port = self.make("")
+    def test_removed_routes_return_404(self):
+        httpd, port = self.make()
         try:
-            with self.get(port, "/api/metadata") as resp:
-                self.assertEqual(resp.status, 200)
+            for path in ("/", "/static/app.js", "/api/configs"):
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    self.get(port, path)
+                self.assertEqual(ctx.exception.code, 404, path)
+                ctx.exception.close()
+            for path in ("/api/validate", "/api/save", "/api/config/source", "/api/configs/save"):
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    self.post(port, path, {})
+                self.assertEqual(ctx.exception.code, 404, path)
+                ctx.exception.close()
         finally:
             httpd.shutdown()
             httpd.server_close()
@@ -981,10 +788,10 @@ class HttpIntegrationTests(unittest.TestCase):
             mods_dir = Path(temp) / "mods"
             mods_dir.mkdir()
             (mods_dir / "companion.json").write_text('{"ignored": true}', encoding="utf-8")
-            httpd, port = self.make("")
+            httpd, port = self.make()
             try:
                 with (
-                    patch.dict(os.environ, {"ACEVO_MODS_DIR": str(mods_dir)}, clear=False),
+                    patch.dict(os.environ, {"EVO_MODS_DIR": str(mods_dir)}, clear=False),
                     patch.object(server_control, "status", return_value={"running": False, "state": "stopped"}),
                 ):
                     with self.get(port, "/api/mods") as response:
@@ -995,7 +802,7 @@ class HttpIntegrationTests(unittest.TestCase):
                     request = urllib.request.Request(
                         f"http://127.0.0.1:{port}/api/mods/upload?filename=broken.kspkg",
                         data=b"not a package",
-                        headers={"Content-Type": "application/octet-stream"},
+                        headers={**AUTH, "Content-Type": "application/octet-stream"},
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -1014,11 +821,11 @@ class HttpIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             mods_dir = Path(temp) / "mods"
             mods_dir.mkdir()
-            httpd, port = self.make("")
+            httpd, port = self.make()
             payload = b"not a package"
             try:
                 with (
-                    patch.dict(os.environ, {"ACEVO_MODS_DIR": str(mods_dir)}, clear=False),
+                    patch.dict(os.environ, {"EVO_MODS_DIR": str(mods_dir)}, clear=False),
                     patch.object(server_control, "status", return_value={"running": False, "state": "stopped"}),
                 ):
                     start_body = json.dumps(
@@ -1027,7 +834,7 @@ class HttpIntegrationTests(unittest.TestCase):
                     start_request = urllib.request.Request(
                         f"http://127.0.0.1:{port}/api/mods/upload/start",
                         data=start_body,
-                        headers={"Content-Type": "application/json"},
+                        headers={**AUTH, "Content-Type": "application/json"},
                         method="POST",
                     )
                     with urllib.request.urlopen(start_request, timeout=5) as response:
@@ -1038,7 +845,7 @@ class HttpIntegrationTests(unittest.TestCase):
                     first_request = urllib.request.Request(
                         f"http://127.0.0.1:{port}/api/mods/upload/chunk?upload_id={started['upload_id']}&offset=0",
                         data=payload[:4],
-                        headers={"Content-Type": "application/octet-stream"},
+                        headers={**AUTH, "Content-Type": "application/octet-stream"},
                         method="POST",
                     )
                     with urllib.request.urlopen(first_request, timeout=5) as response:
@@ -1061,7 +868,7 @@ class HttpIntegrationTests(unittest.TestCase):
                     final_request = urllib.request.Request(
                         f"http://127.0.0.1:{port}/api/mods/upload/chunk?upload_id={started['upload_id']}&offset=4",
                         data=payload[4:],
-                        headers={"Content-Type": "application/octet-stream"},
+                        headers={**AUTH, "Content-Type": "application/octet-stream"},
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -1077,7 +884,7 @@ class HttpIntegrationTests(unittest.TestCase):
             self.assertEqual(list((mods_dir / mods.UPLOADS_DIRNAME).iterdir()), [])
 
     def test_live_route_is_authenticated_and_omits_private_data(self):
-        httpd, port = self.make("s3cret")
+        httpd, port = self.make()
         snapshot = {
             "players": 1,
             "drivers": [
@@ -1094,7 +901,7 @@ class HttpIntegrationTests(unittest.TestCase):
         }
         try:
             with self.assertRaises(urllib.error.HTTPError) as ctx:
-                self.get(port, "/api/server/live")
+                self.get(port, "/api/server/live", headers={})
             self.assertEqual(ctx.exception.code, 401)
             ctx.exception.close()
 
@@ -1102,7 +909,7 @@ class HttpIntegrationTests(unittest.TestCase):
                 patch.object(server_control, "status", return_value={"running": True}),
                 patch.object(live, "snapshot", return_value=snapshot),
             ):
-                with self.get(port, "/api/server/live", auth="admin:s3cret") as resp:
+                with self.get(port, "/api/server/live", headers=AUTH) as resp:
                     body = json.loads(resp.read())
             self.assertTrue(body["running"])
             self.assertEqual(body["drivers"][0]["best_lap_ms"], 97210)
@@ -1113,7 +920,7 @@ class HttpIntegrationTests(unittest.TestCase):
             httpd.server_close()
 
     def test_access_requests_do_not_log_to_stderr(self):
-        httpd, port = self.make("")
+        httpd, port = self.make()
         stderr = io.StringIO()
         try:
             with patch.object(app.sys, "stderr", stderr):
@@ -1133,7 +940,7 @@ class HttpIntegrationTests(unittest.TestCase):
             config_path = Path(tmp) / "server_launcher.json"
             config_path.write_text(json.dumps(config_io.form_to_launcher(form)), encoding="utf-8")
 
-            httpd, port = self.make("", config_path=config_path)
+            httpd, port = self.make(config_path=config_path)
             try:
                 with patch.dict(
                     os.environ,
@@ -1156,7 +963,7 @@ class HttpIntegrationTests(unittest.TestCase):
         self.assertEqual(server["spectator_password"], "env-spectator")
 
     def test_config_returns_env_passwords_without_saved_file(self):
-        httpd, port = self.make("")
+        httpd, port = self.make()
         try:
             with patch.dict(
                 os.environ,
@@ -1177,7 +984,7 @@ class HttpIntegrationTests(unittest.TestCase):
         cfg = launch_payloads.load_config()
         race_track = next(iter(cfg["tracks_by_event"]["GameModeType_RACE_WEEKEND"].values()))
         selected_car = cfg["cars_data"][0]["internal_name"]
-        httpd, port = self.make("")
+        httpd, port = self.make()
         try:
             with patch.dict(
                 os.environ,
@@ -1208,11 +1015,11 @@ class HttpIntegrationTests(unittest.TestCase):
         selected = {car["name"] for car in form["cars"] if car["is_selected"]}
         self.assertEqual(selected, {selected_car})
 
-    def test_apply_and_source_routes_switch_priority_and_restart_only_when_running(self):
+    def test_apply_route_activates_dashboard_priority_and_restarts_only_when_running(self):
         with tempfile.TemporaryDirectory() as tmp:
             config_path = Path(tmp) / "server_launcher.json"
             form = ConfigSourceTests().practice_form()
-            httpd, port = self.make("", config_path=config_path)
+            httpd, port = self.make(config_path=config_path)
             try:
                 with (
                     patch.dict(os.environ, {"SERVER_NAME": "ENV Server"}, clear=True),
@@ -1230,17 +1037,17 @@ class HttpIntegrationTests(unittest.TestCase):
                     patch.object(server_control, "status", return_value={"running": True, "state": "running"}),
                     patch.object(server_control, "restart", return_value={"ok": True, "running": True}) as restart,
                 ):
-                    with self.post(port, "/api/config/source", {"source": "env"}) as response:
-                        switched = json.loads(response.read())
-                    self.assertEqual(switched["config_source"], "env")
-                    self.assertTrue(switched["restarted"])
+                    with self.post(port, "/api/server/apply", {"form": form}) as response:
+                        reapplied = json.loads(response.read())
+                    self.assertEqual(reapplied["config_source"], "dashboard")
+                    self.assertTrue(reapplied["restarted"])
                     restart.assert_called_once_with()
             finally:
                 httpd.shutdown()
                 httpd.server_close()
 
     def test_apply_failure_does_not_restart_server(self):
-        httpd, port = self.make("")
+        httpd, port = self.make()
         try:
             with (
                 patch.object(config_io, "apply", side_effect=OSError("write failed")),

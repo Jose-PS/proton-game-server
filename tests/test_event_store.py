@@ -9,7 +9,11 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
-from dashboard import app, event_store
+from agent import app, event_store, registry
+
+registry.activate("evo")
+
+TOKEN = "t" * 32
 
 
 class EventStoreTests(unittest.TestCase):
@@ -122,8 +126,8 @@ class EventsEndpointTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def _serve(self, password=""):
-        config = app.DashboardConfig(config_path=self.tmp / "server_launcher.json", user="admin", password=password)
+    def _serve(self):
+        config = app.DashboardConfig(config_path=self.tmp / "server_launcher.json", token=TOKEN)
         server = app.make_server(config, "127.0.0.1", 0)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -133,7 +137,8 @@ class EventsEndpointTests(unittest.TestCase):
         return f"http://127.0.0.1:{server.server_address[1]}"
 
     def _get(self, base, path, headers=None):
-        request = urllib.request.Request(base + path, headers=headers or {})
+        headers = {"Authorization": f"Bearer {TOKEN}"} if headers is None else headers
+        request = urllib.request.Request(base + path, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=5) as response:
                 return response.status, json.loads(response.read())
@@ -173,6 +178,6 @@ class EventsEndpointTests(unittest.TestCase):
             self.assertIn("error", body)
 
     def test_requires_authentication(self):
-        base = self._serve(password="s3cret")
-        status, _body = self._get(base, "/api/server/events")
+        base = self._serve()
+        status, _body = self._get(base, "/api/server/events", headers={})
         self.assertEqual(status, 401)

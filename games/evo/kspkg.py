@@ -25,7 +25,7 @@ ENTRY_STRUCT = struct.Struct("<224siHhQqq")
 FLAG_DIRECTORY = 1
 FLAG_ENCRYPTED = 1 << 8
 MAX_METADATA_SIZE = 4 * 1024 * 1024
-DEFAULT_MODS_DIR = Path(os.environ.get("ACEVO_MODS_DIR", "/data/mods"))
+DEFAULT_MODS_DIR = Path(os.environ.get("EVO_MODS_DIR", "/data/mods"))
 
 
 class KspkgError(ValueError):

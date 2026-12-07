@@ -3,7 +3,7 @@
 import threading
 import unittest
 
-from dashboard import live
+from games.evo import live
 
 CAR_ID = "47efe85b7c69e844-6d27cbdfe96760ab"
 SESSION_LINES = [

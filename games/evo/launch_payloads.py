@@ -18,8 +18,8 @@ from functools import lru_cache
 from pathlib import Path
 
 try:
-    from scripts import kspkg
-except ImportError:  # Direct ``python scripts/launch_payloads.py`` execution.
+    from games.evo import kspkg
+except ImportError:  # Direct ``python games/evo/launch_payloads.py`` execution.
     import kspkg
 
 TRUE_VALUES = {"1", "true", "yes", "y", "on"}
@@ -95,7 +95,7 @@ ENV_BASE_KEYS = (
     "RACE_MANDATORY_PITSTOP_WINDOW_SECONDS",
     "RACE_MANDATORY_PITSTOP_REFUEL",
     "RACE_MANDATORY_PITSTOP_TYRE_CHANGE",
-    "ACEVO_SERVER_INSTALL_DIR",
+    "SERVER_INSTALL_DIR",
 )
 STRICT_TOKEN_ENV_KEYS = {
     "EVENT_TYPE",
@@ -119,15 +119,18 @@ RACE_DURATION_TYPE_TIME = "GameModeSelectionDuration_TIME"
 RACE_DURATION_TYPE_LAPS = "GameModeSelectionDuration_LAPS"
 MANDATORY_PITSTOP_MIN_RACE_SECONDS = 20 * 60
 
+# Agent settings that share the SERVER_ prefix but are not part of the EVO config contract.
+AGENT_ENV_KEYS = {"SERVER_LOG"}
+
 RUNTIME_KEYS = {
-    "config_prefixes": ["SERVER_", "EVENT_", "PRACTICE_", "QUALIFY_", "WARMUP_", "RACE_", "ACEVO_"],
+    "config_prefixes": ["SERVER_", "EVENT_", "PRACTICE_", "QUALIFY_", "WARMUP_", "RACE_"],
     "sensitive_env_keys": [
         "SERVER_DRIVER_PASSWORD",
         "SERVER_SPECTATOR_PASSWORD",
         "SERVER_ADMIN_PASSWORD",
     ],
     "external_runtime_env": {
-        "ACEVO_FORCE_SOFTWARE_RENDERING": {"default": "true", "note": "used by start.sh Proton rendering mode"}
+        "FORCE_SOFTWARE_RENDERING": {"default": "true", "note": "used by run_server.sh Proton rendering mode"}
     },
 }
 
@@ -671,7 +674,7 @@ def _normalize_cars(raw) -> list[dict]:
 def _official_cars(bundled: list[dict]) -> list[dict]:
     merged = {car["internal_name"]: dict(car, is_mod=False) for car in bundled}
     order = list(merged)
-    install_dir = Path(os.environ.get("ACEVO_SERVER_INSTALL_DIR", "/data/server"))
+    install_dir = Path(os.environ.get("SERVER_INSTALL_DIR", "/data/server"))
     try:
         installed = _normalize_cars(_read_json(install_dir / "cars.json"))
     except Exception:
@@ -694,7 +697,7 @@ def _official_cars(bundled: list[dict]) -> list[dict]:
 @lru_cache(maxsize=1)
 def _load_static_config() -> dict:
     scripts_dir = Path(__file__).resolve().parent
-    root = scripts_dir.parent / "config"
+    root = scripts_dir / "config"
     runtime = RUNTIME_KEYS
     mappings = {k: normalize_enum_map(v) for k, v in MAPPINGS.items()}
 
@@ -746,7 +749,7 @@ def load_config() -> dict:
     cfg = dict(_load_static_config())
     official_cars = _official_cars(cfg["bundled_cars_data"])
     official_ids = {car["internal_name"] for car in official_cars}
-    mods_dir = Path(os.environ.get("ACEVO_MODS_DIR", "/data/mods"))
+    mods_dir = Path(os.environ.get("EVO_MODS_DIR", "/data/mods"))
     mod_inventory = kspkg.scan_mods(mods_dir, official_ids)
     cars_data = [dict(car) for car in official_cars]
     car_positions = {car["internal_name"]: index for index, car in enumerate(cars_data)}
@@ -891,11 +894,11 @@ class EnvState:
 def prepare_state(state: EnvState, cfg: dict) -> None:
     prefixes = tuple(cfg["runtime"]["config_prefixes"])
     for key in sorted(state.env):
-        if key not in cfg["supported_keys"] and key.startswith(prefixes):
+        if key not in cfg["supported_keys"] and key not in AGENT_ENV_KEYS and key.startswith(prefixes):
             state.warn(f"Unknown ENV '{key}' ignored.")
 
     state.set("SERVER_LAUNCHER_JSON", state.launcher.path, state.launcher.source, state.launcher.note)
-    state.string("ACEVO_SERVER_INSTALL_DIR", "/data/server")
+    state.string("SERVER_INSTALL_DIR", "/data/server")
     for key, meta in cfg["runtime"]["external_runtime_env"].items():
         state.set(key, state.env.get(key, meta.get("default", "")), "external_runtime", meta.get("note", ""))
 
@@ -1529,9 +1532,9 @@ def decode_payload(payload: str) -> dict:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Generate AC EVO launch payloads from ENV values.")
-    parser.add_argument("--server-out", default="/tmp/acevo-serverconfig.b64")
-    parser.add_argument("--season-out", default="/tmp/acevo-seasondefinition.b64")
-    parser.add_argument("--report-out", default="/tmp/acevo-resolved-env.json")
+    parser.add_argument("--server-out", default="/tmp/game-server-serverconfig.b64")
+    parser.add_argument("--season-out", default="/tmp/game-server-seasondefinition.b64")
+    parser.add_argument("--report-out", default="/tmp/game-server-resolved-env.json")
     parser.add_argument("--print-json", action="store_true")
     parser.add_argument("--print-report", action="store_true")
     args = parser.parse_args(argv)

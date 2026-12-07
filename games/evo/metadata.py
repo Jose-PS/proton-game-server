@@ -1,6 +1,6 @@
-"""Build the metadata payload that powers the dashboard's dropdowns, checkboxes and sliders.
+"""Build the metadata payload that feeds the API clients' dropdowns, checkboxes and sliders.
 
-Everything here is derived from :mod:`scripts.launch_payloads` so the dashboard never drifts
+Everything here is derived from :mod:`games.evo.launch_payloads` so the API never drifts
 from the values the server pipeline actually accepts (car list, tracks, enum tokens, defaults).
 """
 
@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from scripts import launch_payloads as lp
+from . import launch_payloads as lp
 
 # Reverse of the property-index maps in launch_payloads (0 -> "road", etc.).
 _TYPE_LABELS = {v: k for k, v in lp.CAR_TYPES_MAP.items()}

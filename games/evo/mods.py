@@ -1,4 +1,4 @@
-"""Small KSPKG-only mod manager used by the dashboard and container startup."""
+"""Small KSPKG-only mod manager used by the HTTP API and container startup."""
 
 from __future__ import annotations
 
@@ -12,7 +12,10 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from scripts import kspkg, launch_payloads as lp
+from agent.adapter import ApiError
+
+from . import kspkg
+from . import launch_payloads as lp
 
 STREAM_COPY_CHUNK_SIZE = 1024 * 1024
 MAX_UPLOAD_CHUNK_SIZE = 8 * 1024 * 1024
@@ -22,22 +25,20 @@ _mutation_lock = threading.Lock()
 
 
 def _mods_dir() -> Path:
-    return Path(os.environ.get("ACEVO_MODS_DIR", "/data/mods"))
+    return Path(os.environ.get("EVO_MODS_DIR", "/data/mods"))
 
 
 def _wine_mods_dir() -> Path:
     return Path(
         os.environ.get(
-            "ACEVO_WINE_MODS_DIR",
+            "EVO_WINE_MODS_DIR",
             "/data/server/steamapps/compatdata/4564210/pfx/drive_c/users/steamuser/Saved Games/ACE-Server/mods",
         )
     )
 
 
-class ModError(RuntimeError):
-    def __init__(self, message: str, status: int = 400) -> None:
-        super().__init__(message)
-        self.status = status
+class ModError(ApiError):
+    pass
 
 
 class _UploadPaused(ModError):
@@ -142,7 +143,7 @@ def inventory(mods_dir: Path | None = None, cfg: dict | None = None) -> dict:
 
 
 def _server_running() -> bool:
-    from . import server_control
+    from agent import server_control
 
     return bool(server_control.status()["running"])
 

@@ -8,7 +8,7 @@ import zlib
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts import launch_payloads
+from games.evo import launch_payloads
 
 
 OFFICIAL_0_9_MANDATORY_SEASON_PAYLOAD = (
@@ -1124,13 +1124,13 @@ class LaunchPayloadTests(unittest.TestCase):
     def test_force_software_rendering_report_default_and_override(self):
         _, _, warnings_default, report_default = launch_payloads.build_documents_with_report({})
         self.assertEqual(warnings_default, [])
-        self.assertEqual(resolved(report_default, "ACEVO_FORCE_SOFTWARE_RENDERING")["value"], "true")
+        self.assertEqual(resolved(report_default, "FORCE_SOFTWARE_RENDERING")["value"], "true")
 
         _, _, warnings_override, report_override = launch_payloads.build_documents_with_report(
-            {"ACEVO_FORCE_SOFTWARE_RENDERING": "false"}
+            {"FORCE_SOFTWARE_RENDERING": "false"}
         )
         self.assertEqual(warnings_override, [])
-        self.assertEqual(resolved(report_override, "ACEVO_FORCE_SOFTWARE_RENDERING")["value"], "false")
+        self.assertEqual(resolved(report_override, "FORCE_SOFTWARE_RENDERING")["value"], "false")
 
     def test_invalid_integer_and_boolean_values_fallback(self):
         server_doc, _, warnings = launch_payloads.build_documents(
@@ -1300,8 +1300,8 @@ class LaunchPayloadTests(unittest.TestCase):
 
         expected = {}
         for path, column in (
-            ("scripts/mappings/events_practice.json", "practice"),
-            ("scripts/mappings/events_race_weekend.json", "race"),
+            ("games/evo/mappings/events_practice.json", "practice"),
+            ("games/evo/mappings/events_race_weekend.json", "race"),
         ):
             events = json.loads(Path(path).read_text(encoding="utf-8"))["events"]
             for event in events:

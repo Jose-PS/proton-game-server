@@ -1,117 +1,209 @@
-# Assetto Corsa EVO Dedicated Server
+# proton-game-server
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![CI](https://github.com/zino1337/acevo-server/actions/workflows/ci.yml/badge.svg)](https://github.com/zino1337/acevo-server/actions/workflows/ci.yml)
-[![Docker Pulls](https://img.shields.io/docker/pulls/zino1337/acevo-server?cacheSeconds=3600)](https://hub.docker.com/r/zino1337/acevo-server)
-[![Docker Image Size](https://img.shields.io/docker/image-size/zino1337/acevo-server/latest?cacheSeconds=3600)](https://hub.docker.com/r/zino1337/acevo-server)
-[![GitHub Repository](https://img.shields.io/badge/GitHub-Repository-181717?logo=github)](https://github.com/zino1337/acevo-server)
 
-<p align="center">
-  <img src="docs/dashboard-light-dark.png" alt="AC EVO Server web dashboard Configuration tab" width="960" />
-</p>
+An HTTP agent that runs dedicated servers of Windows-only games on Linux with Proton, inside Docker, controlled through an API.
 
-Highly customizable Assetto Corsa Evo Dedicated Server running on Linux via Proton.<br/>
-Configure server and event settings via environment variables, web dashboard or server_launcher.json.<br/>
-Copy `.env.example` to `.env` and start with Docker Compose.<br/>
-Not affiliated with Kunos Simulazioni or Assetto Corsa.
+Based on [zino1337/acevo-server](https://github.com/zino1337/acevo-server), which got the Assetto Corsa EVO dedicated server running under Proton.
+
+Not affiliated with Kunos Simulazioni, Assetto Corsa or Valve.
+
+## Supported games
+
+| Game              | `GAME` | Notes                                                                     |
+| ----------------- | ------ | ------------------------------------------------------------------------- |
+| Assetto Corsa EVO | `evo`  | Practice and Race Weekend events, `.kspkg` car mods, live driver tracking |
 
 ## Features
 
-- Web dashboard to configure and control the server, including a live driver overview
-- Mod support
-- Environment variables or server_launcher.json for easy server configuration
+- Linux server through Proton, headless by default (no GPU needed)
+- JSON HTTP API to read and apply configuration, start/stop/restart the server, read logs and live drivers, and manage mods
+- Configuration through environment variables or the game's own config file
 - SteamCMD auto-update
-- Practice and Race Weekend support
-- Linux server via Proton
-- Headless deployment by default - no GPU needed
 - Host user/group mapping for volumes
+- A small adapter interface to add other games ([Adding a game](#adding-a-game))
 
 ## Requirements
 
 - Docker and Docker Compose
-- Steam account owning [Assetto Corsa EVO](https://store.steampowered.com/app/3058630/Assetto_Corsa_EVO/)
+- A Steam account owning the game (for `evo`: [Assetto Corsa EVO](https://store.steampowered.com/app/3058630/Assetto_Corsa_EVO/))
 - Recommended: 2 CPU cores and 4 GiB RAM or more
 
-## Quickstart
+## Quick start
 
 ```bash
-git clone https://github.com/zino1337/acevo-server.git
-cd acevo-server
+git clone https://github.com/jose-ps/proton-game-server.git
+cd proton-game-server
 cp .env.example .env
 ```
 
-Set `STEAM_USERNAME` to your Steam account name (not your email).<br/>
-Set `STEAM_PASSWORD` before first start.<br/>
+Edit `.env`:
 
-First login may fail when Steam Guard sends a code.<br/>
-Put the code into `STEAM_AUTH_CODE` and run `docker compose up -d` again.
+- `GAME=evo`
+- `API_TOKEN`: at least 32 random characters, for example `openssl rand -hex 32`
+- `STEAM_USERNAME` and `STEAM_PASSWORD`: the Steam account name (not the email) and its password
 
 ```bash
 docker compose up -d
 ```
 
-## Volumes
+The compose file mounts two volumes:
 
-The Steam volume keeps SteamCMD login state so Steam Guard is not required on every restart of the server.
+| Volume / path              | Description                                                                |
+| -------------------------- | -------------------------------------------------------------------------- |
+| `/data`                    | Server files, Proton prefix, generated config, mods and logs               |
+| `/root/.local/share/Steam` | SteamCMD cache and login state, so Steam Guard is not asked on every start |
 
-| Volume / Path                | Description                                                                 |
-| ---------------------------- | --------------------------------------------------------------------------- |
-| `/data`                      | Persistent server data, saves, and generated config files                   |
-| `/data/mods`                 | Persistent `.kspkg` car mods (also available as `./volumes/data/mods`)      |
-| `/root/.local/share/Steam`   | SteamCMD cache and login state                                              |
-| `/data/server_launcher.json` | Optional official Windows launcher config loaded via `SERVER_LAUNCHER_JSON` |
+On Windows with Docker Desktop use `docker compose -f docker-compose.winvol.yml up -d` instead.
 
-Environment variables have priority by default. **Save** alone does not change that priority. **Save & Apply** activates
-Dashboard priority, so saved `server_launcher.json` values override conflicting dashboard-managed variables. Operational
-settings such as Steam credentials, dashboard auth, update controls, and paths always remain ENV-based. When both sources
-exist, the header shows the active priority and lets you switch back without deleting either configuration.
+### Steam accounts with Steam Guard
 
-The official AC EVO 0.9 launcher does not store the Mandatory Pitstop main switch in its JSON. When an eligible
-official file is imported without the Dashboard extension, the switch is kept Off and the Dashboard shows a warning.
+SteamCMD cannot ask for the Steam Guard code during an unattended start. Download the server once interactively, with the same volumes, and keep `AUTO_UPDATE=false`:
 
-## Ports
+```bash
+docker compose run --rm -it --no-deps --entrypoint steamcmd game-server \
+  +@sSteamCmdForcePlatformType windows \
+  +force_install_dir /data/server \
+  +login <steam_user> \
+  +app_update 4564210 validate +quit
+```
 
-`SERVER_TCP_PORT` and `SERVER_UDP_PORT` can be changed, but both must use the same port value or clients cannot connect.
+Enter the password and the Steam Guard code when prompted. The login is cached in the Steam volume. Then set `AUTO_UPDATE=false` in `.env` and run `docker compose up -d`. The app id above is the one for `GAME=evo`.
 
-| Port   | Protocol | Default | Purpose           |
-| ------ | -------- | ------- | ----------------- |
-| `9700` | TCP      | yes     | Server TCP port   |
-| `9700` | UDP      | yes     | Server UDP port   |
-| `8080` | TCP      | yes     | HTTP/listing port |
-| `8090` | TCP      | yes     | Web dashboard     |
+Without Steam Guard, leave `AUTO_UPDATE=true` and the container downloads and updates the server by itself. A one-time code can also be passed in `STEAM_AUTH_CODE`.
 
-## Web Dashboard
+### Ports
 
-Just open **`http://<host>:8090`** in a browser (change the port with `DASHBOARD_PORT`). Protect it by setting `DASHBOARD_USER` / `DASHBOARD_PASSWORD` (an empty password makes it public).
+| Port               | Protocol | Default | Purpose                       |
+| ------------------ | -------- | ------- | ----------------------------- |
+| `SERVER_TCP_PORT`  | TCP      | `9700`  | Game server TCP port          |
+| `SERVER_UDP_PORT`  | UDP      | `9700`  | Game server UDP port          |
+| `SERVER_HTTP_PORT` | TCP      | `8080`  | Game server HTTP/listing port |
+| `API_PORT`         | TCP      | `8090`  | Agent HTTP API                |
 
-From the dashboard you can:
+For `evo`, `SERVER_TCP_PORT` and `SERVER_UDP_PORT` must use the same value or clients cannot connect.
 
-- Configure server and event settings visually — server name, ports, passwords, cars, track, weather etc.
-- Install and remove `.kspkg` car mods from the **Mods** tab
-- Start/Stop/Restart the server
-- Watch live logs
+## API
 
-> **Windows:** start the stack with `docker compose -f docker-compose.winvol.yml up -d` instead.
+Every request needs `Authorization: Bearer <API_TOKEN>`. Endpoints, parameters and responses are documented in [docs/api.md](docs/api.md).
 
-## Mod Support
+```bash
+curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8090/api/server/status
+```
 
-AC EVO supports modded cars in multiplayer. Every driver needs exactly the same mod file as the server; otherwise, AC
-EVO rejects the connection.
+## Security
 
-1. Open **Mods**, upload a `.kspkg` file, and click **Install**. Car variants are detected automatically.
-2. Open the **Configuration** tab, select the newly added car, and click **Save & Apply**.
+- The API has no web interface and no TLS. Do not expose `API_PORT` to the internet without a TLS-terminating reverse proxy or a tunnel (VPN, SSH, private network).
+- The token is mandatory: the agent does not start without a valid `API_TOKEN` and answers `401` to any request without it.
+- The API can restart the server and upload files to the container, so treat the token like an admin password.
+- Steam credentials are read from the environment. Keep `.env` out of version control.
+
+## Environment variables
+
+Set them in `.env` or in the compose file. Variables prefixed with `SERVER_`, `EVENT_`, `PRACTICE_`, `QUALIFY_`, `WARMUP_` and `RACE_` belong to the `evo` adapter.
+
+| Name                                             | Default                        | Type    | Description                                                                                                      |
+| ------------------------------------------------ | ------------------------------ | ------- | ---------------------------------------------------------------------------------------------------------------- |
+| `GAME`                                           | none                           | string  | **Required.** Game adapter to run. Valid values: `evo`.                                                          |
+| `API_TOKEN`                                      | none                           | string  | **Required.** Bearer token for every API request, at least 32 characters. The agent refuses to start without it. |
+| `API_PORT`                                       | `8090`                         | integer | Port the HTTP API listens on. Keep it distinct from `SERVER_HTTP_PORT`.                                          |
+| `API_HOST`                                       | `0.0.0.0`                      | string  | Address the HTTP API binds to.                                                                                   |
+| `AUTO_START_SERVER`                              | `true`                         | boolean | Start the game server when the container starts (the API can stop/restart it).                                   |
+| `AUTO_UPDATE`                                    | `true`                         | boolean | Run SteamCMD once when the container starts. Restarts triggered through the API skip the update.                 |
+| `CONFIG_PATH`                                    | game default                   | path    | Config file the agent reads and writes (`/data/server_launcher.json` for `evo`).                                 |
+| `EVENTS_DB`                                      | `/data/events.sqlite`          | path    | SQLite file storing server log events served by `/api/server/events`.                                            |
+| `SERVER_LOG`                                     | `/data/logs/server.log`        | path    | File the game server output is written to.                                                                       |
+| `PUID`                                           | `0`                            | integer | User ID used for mounted volume ownership.                                                                       |
+| `PGID`                                           | `0`                            | integer | Group ID used for mounted volume ownership.                                                                      |
+| `FORCE_SOFTWARE_RENDERING`                       | `true`                         | boolean | Force Proton/WineD3D and Mesa llvmpipe software rendering for hosts without a GPU.                               |
+| `EVO_MODS_DIR`                                   | `/data/mods`                   | path    | Directory holding `.kspkg` car mods (`GAME=evo`).                                                                |
+| `STEAM_USERNAME`                                 | empty                          | string  | Required Steam account name, not email.                                                                          |
+| `STEAM_PASSWORD`                                 | empty                          | string  | Required Steam account password for SteamCMD.                                                                    |
+| `STEAM_AUTH_CODE`                                | empty                          | string  | Optional Steam Guard auth code for the next SteamCMD login.                                                      |
+| `STEAM_VALIDATE`                                 | `false`                        | boolean | Validates Steam files during update.                                                                             |
+| `SERVER_LAUNCHER_JSON`                           | `/data/server_launcher.json`   | path    | Optional official tool config. ENV has priority by default; the API `apply` call can switch precedence.          |
+| `SERVER_ADMIN_PASSWORD`                          | empty                          | string  | Admin password.                                                                                                  |
+| `SERVER_CYCLE_ENABLED`                           | `true`                         | boolean | Enables session/event cycling when supported by the server.                                                      |
+| `SERVER_DRIVER_PASSWORD`                         | empty                          | string  | Driver password.                                                                                                 |
+| `SERVER_ENTRY_LIST_PATH`                         | empty                          | path    | Local entry list JSON path passed to the server.                                                                 |
+| `SERVER_ENTRY_LIST_URL`                          | empty                          | URL     | Remote entry list JSON URL passed to the server.                                                                 |
+| `SERVER_HTTP_PORT`                               | `8080`                         | integer | HTTP/listing port exposed by the server.                                                                         |
+| `SERVER_MAX_PLAYERS`                             | `20`                           | integer | Maximum player slots; downscaled to the selected track maximum if configured too high.                           |
+| `SERVER_NAME`                                    | `AC EVO Nordschleife Trackday` | string  | Public server name.                                                                                              |
+| `SERVER_RESULTS_POST_URL`                        | empty                          | string  | Experimental native result POST endpoint; include auth as query params if needed.                                |
+| `SERVER_RESULTS_PATH`                            | empty                          | path    | Local results output folder passed to the server.                                                                |
+| `SERVER_SPECTATOR_PASSWORD`                      | empty                          | string  | Spectator password.                                                                                              |
+| `SERVER_TCP_PORT`                                | `9700`                         | integer | TCP listener port.                                                                                               |
+| `SERVER_TYPE`                                    | `Ranked`                       | enum    | Server type: `Ranked` or `Unranked`.                                                                             |
+| `SERVER_TUNING_TYPE`                             | `TuningAllowed`                | enum    | Tuning filter: `TuningAllowed` or `TuningDenied`.                                                                |
+| `SERVER_UDP_PORT`                                | `9700`                         | integer | UDP listener port.                                                                                               |
+| `EVENT_BAN_CARS`                                 | empty                          | list    | Comma-separated car names/substrings from [Cars](#cars) to remove, e.g. `Ferrari_SF_25,Ferrari_F2004`.           |
+| `EVENT_BAN_CAR_CATEGORY`                         | empty                          | list    | Comma-separated filters from [Car Categories](#car-categories) to remove, e.g. `EV,Race`.                        |
+| `EVENT_CARS`                                     | `all`                          | list    | Comma-separated car names/substrings from [Cars](#cars), or `all`.                                               |
+| `EVENT_CAR_CATEGORY`                             | `all`                          | list    | Car filters from [Car Categories](#car-categories): `all`, type, era, or engine categories.                      |
+| `EVENT_INITIAL_GRIP`                             | `Optimum`                      | enum    | Initial grip: `Green`, `Fast`, or `Optimum`.                                                                     |
+| `EVENT_TRACK`                                    | `Nurburgring_Touristenfahrten` | string  | Track token from [Tracks](#tracks).                                                                              |
+| `EVENT_TYPE`                                     | `Practice`                     | enum    | Event mode: `Practice` or `Race_Weekend`.                                                                        |
+| `EVENT_WEATHER`                                  | `Clear`                        | enum    | Weather: `Clear`, `Scattered_Clouds`, `Broken_Clouds`, `Overcast`, `Drizzle`, `Rain`, `Heavy_Rain`, or `Damp`.   |
+| `EVENT_WEATHER_BEHAVIOUR`                        | `Static`                       | enum    | Weather behavior: `Static` or `Dynamic`.                                                                         |
+| `PRACTICE_YEAR`                                  | `2024`                         | integer | Practice start year.                                                                                             |
+| `PRACTICE_MONTH`                                 | `8`                            | integer | Practice start month.                                                                                            |
+| `PRACTICE_DAY`                                   | `15`                           | integer | Practice start day.                                                                                              |
+| `PRACTICE_DURATION_MINUTES`                      | `180`                          | integer | Practice duration in minutes.                                                                                    |
+| `PRACTICE_HOUR`                                  | `14`                           | integer | Practice start hour.                                                                                             |
+| `PRACTICE_MAX_WAIT_TO_BOX_SECONDS`               | `10`                           | integer | The max time to complete the flying lap and go back to the pit.                                                  |
+| `PRACTICE_MINUTE`                                | `0`                            | integer | Practice start minute.                                                                                           |
+| `PRACTICE_OVERTIME_WAITING_NEXT_SESSION_SECONDS` | `10`                           | integer | The waiting time for the next session.                                                                           |
+| `PRACTICE_TIME_MULTIPLIER`                       | `1`                            | integer | In-game time multiplier.                                                                                         |
+| `QUALIFY_YEAR`                                   | `2024`                         | integer | Qualify start year, used for `Race_Weekend`.                                                                     |
+| `QUALIFY_MONTH`                                  | `8`                            | integer | Qualify start month, used for `Race_Weekend`.                                                                    |
+| `QUALIFY_DAY`                                    | `15`                           | integer | Qualify start day, used for `Race_Weekend`.                                                                      |
+| `QUALIFY_DURATION_MINUTES`                       | `10`                           | integer | Qualify duration in minutes, used for `Race_Weekend`.                                                            |
+| `QUALIFY_HOUR`                                   | `16`                           | integer | Qualify start hour, used for `Race_Weekend`.                                                                     |
+| `QUALIFY_MAX_WAIT_TO_BOX_SECONDS`                | `10`                           | integer | The max time to complete the flying lap and go back to the pit, used for `Race_Weekend`.                         |
+| `QUALIFY_MINUTE`                                 | `0`                            | integer | Qualify start minute, used for `Race_Weekend`.                                                                   |
+| `QUALIFY_OVERTIME_WAITING_NEXT_SESSION_SECONDS`  | `10`                           | integer | The waiting time for the next session, used for `Race_Weekend`.                                                  |
+| `QUALIFY_TIME_MULTIPLIER`                        | `1`                            | integer | In-game time multiplier, used for `Race_Weekend`.                                                                |
+| `WARMUP_YEAR`                                    | `2024`                         | integer | Warmup start year, used for `Race_Weekend`.                                                                      |
+| `WARMUP_MONTH`                                   | `8`                            | integer | Warmup start month, used for `Race_Weekend`.                                                                     |
+| `WARMUP_DAY`                                     | `15`                           | integer | Warmup start day, used for `Race_Weekend`.                                                                       |
+| `WARMUP_DURATION_MINUTES`                        | `5`                            | integer | Warmup duration in minutes, used for `Race_Weekend`.                                                             |
+| `WARMUP_HOUR`                                    | `16`                           | integer | Warmup start hour, used for `Race_Weekend`.                                                                      |
+| `WARMUP_MAX_WAIT_TO_BOX_SECONDS`                 | `10`                           | integer | The max time to complete the flying lap and go back to the pit, used for `Race_Weekend`.                         |
+| `WARMUP_MINUTE`                                  | `0`                            | integer | Warmup start minute, used for `Race_Weekend`.                                                                    |
+| `WARMUP_OVERTIME_WAITING_NEXT_SESSION_SECONDS`   | `10`                           | integer | The waiting time for the next session, used for `Race_Weekend`.                                                  |
+| `WARMUP_TIME_MULTIPLIER`                         | `1`                            | integer | In-game time multiplier, used for `Race_Weekend`.                                                                |
+| `RACE_YEAR`                                      | `2024`                         | integer | Race start year, used for `Race_Weekend`.                                                                        |
+| `RACE_MONTH`                                     | `8`                            | integer | Race start month, used for `Race_Weekend`.                                                                       |
+| `RACE_DAY`                                       | `15`                           | integer | Race start day, used for `Race_Weekend`.                                                                         |
+| `RACE_DURATION_MINUTES`                          | `25`                           | integer | Race duration in minutes when `RACE_DURATION_TYPE=Time`.                                                         |
+| `RACE_DURATION_LAPS`                             | `10`                           | integer | Race duration in laps when `RACE_DURATION_TYPE=Laps`.                                                            |
+| `RACE_DURATION_TYPE`                             | `Time`                         | enum    | Race duration mode: `Time` or `Laps`.                                                                            |
+| `RACE_MIN_WAITING_FOR_PLAYERS_SECONDS`           | `10`                           | integer | The minimum wait to start the race.                                                                              |
+| `RACE_MAX_WAITING_FOR_PLAYERS_SECONDS`           | `60`                           | integer | The maximum wait to start the race; clamped up to min if smaller.                                                |
+| `RACE_MANDATORY_PITSTOP_ENABLED`                 | `false`                        | boolean | Enables a mandatory stop only for timed Race Weekend races longer than 20 minutes.                               |
+| `RACE_MANDATORY_PITSTOP_WINDOW_SECONDS`          | `600`                          | integer | Mandatory-stop pit window; clamped to `1..race duration` when enabled.                                           |
+| `RACE_MANDATORY_PITSTOP_REFUEL`                  | `true`                         | boolean | Requires refuelling during the mandatory stop; may be Off together with tyre change.                             |
+| `RACE_MANDATORY_PITSTOP_TYRE_CHANGE`             | `true`                         | boolean | Requires a tyre change during the mandatory stop; may be Off together with refuelling.                           |
+| `RACE_HOUR`                                      | `16`                           | integer | Race start hour, used for `Race_Weekend`.                                                                        |
+| `RACE_MAX_WAIT_TO_BOX_SECONDS`                   | `60`                           | integer | The max time to complete the flying lap and go back to the pit, used for `Race_Weekend`.                         |
+| `RACE_MINUTE`                                    | `0`                            | integer | Race start minute, used for `Race_Weekend`.                                                                      |
+| `RACE_OVERTIME_WAITING_NEXT_SESSION_SECONDS`     | `10`                           | integer | The waiting time for the next session, used for `Race_Weekend`.                                                  |
+| `RACE_TIME_MULTIPLIER`                           | `1`                            | integer | In-game time multiplier, used for `Race_Weekend`.                                                                |
+
+## Mods (`GAME=evo`)
+
+AC EVO supports modded cars in multiplayer. Every driver needs exactly the same mod file as the server; otherwise, AC EVO rejects the connection.
+
+1. Upload a `.kspkg` file with the [mods API](docs/api.md#mods). Car variants are detected automatically.
+2. Select the new car in the configuration and apply it.
 3. Every driver must install the exact same `.kspkg` locally at `%USERPROFILE%\Saved Games\ACE\mods` before joining.
 
-If an upload is interrupted, select the same file again within 24 hours and click **Install** to resume it.
+Uploads are chunked and can be resumed within 24 hours by starting the same file again. Without the API, stop the server and copy `.kspkg` files to `./volumes/data/mods` (`/data/mods` inside the container).
 
-Without the dashboard, stop the server and copy `.kspkg` files to `./volumes/data/mods` (`/data/mods` inside the
-container).
+Only `.kspkg` car mods are managed. Cars and variants are identified by their mechanical preset IDs inside the package; invalid packages and conflicting IDs are not added to the car selector. An explicit `EVENT_CARS=all` also includes all conflict-free installed mods.
 
-Only `.kspkg` car mods are managed. Additional SDK JSON files are not required and remain untouched in the volume. Cars
-and variants are identified by their mechanical preset IDs inside the package; invalid packages and conflicting IDs
-are not added to the car selector. An explicit `EVENT_CARS=all` also includes all conflict-free installed mods.
-
-## Docker Compose Examples
+## Compose examples
 
 ```bash
 # Practice server
@@ -121,95 +213,42 @@ docker compose up -d
 docker compose -f docker-compose-race.yml up -d
 ```
 
-## Environment Variables
+## Adding a game
 
-Set or adjust in `.env` or in the docker compose file.
+A game is an adapter under `games/<id>/` that the agent core loads through the `GAME` variable.
 
-| Name                                             | Default                        | Type    | Description                                                                                                    |
-| ------------------------------------------------ | ------------------------------ | ------- | -------------------------------------------------------------------------------------------------------------- |
-| `ACEVO_FORCE_SOFTWARE_RENDERING`                 | `true`                         | boolean | Forces Proton/WineD3D and Mesa llvmpipe software rendering for broad no-GPU host compatibility.                |
-| `AUTO_START_SERVER`                              | `true`                         | boolean | Start the AC EVO server automatically when the container starts (the dashboard can stop/restart it).           |
-| `AUTO_UPDATE`                                    | `true`                         | boolean | Updates the dedicated server once when the container starts; dashboard server restarts skip the update.        |
-| `DASHBOARD_PASSWORD`                             | empty                          | string  | Web dashboard Basic Auth password; empty disables auth (public). See the Web Dashboard section.                |
-| `DASHBOARD_PORT`                                 | `8090`                         | integer | Port the web dashboard listens on.                                                                             |
-| `DASHBOARD_USER`                                 | `admin`                        | string  | Web dashboard Basic Auth username.                                                                             |
-| `PGID`                                           | `0`                            | integer | Group ID used for mounted volume ownership.                                                                    |
-| `PUID`                                           | `0`                            | integer | User ID used for mounted volume ownership.                                                                     |
-| `SERVER_LAUNCHER_JSON`                           | `/data/server_launcher.json`   | path    | Optional official tool config. ENV has priority by default; Dashboard **Save & Apply** can switch precedence.  |
-| `SERVER_ADMIN_PASSWORD`                          | empty                          | string  | Admin password.                                                                                                |
-| `SERVER_CYCLE_ENABLED`                           | `true`                         | boolean | Enables session/event cycling when supported by the server.                                                    |
-| `SERVER_DRIVER_PASSWORD`                         | empty                          | string  | Driver password.                                                                                               |
-| `SERVER_ENTRY_LIST_PATH`                         | empty                          | path    | Local entry list JSON path passed to the server.                                                               |
-| `SERVER_ENTRY_LIST_URL`                          | empty                          | URL     | Remote entry list JSON URL passed to the server.                                                               |
-| `SERVER_HTTP_PORT`                               | `8080`                         | integer | HTTP/listing port exposed by the server.                                                                       |
-| `SERVER_MAX_PLAYERS`                             | `20`                           | integer | Maximum player slots; downscaled to the selected track maximum if configured too high.                         |
-| `SERVER_NAME`                                    | `AC EVO Nordschleife Trackday` | string  | Public server name.                                                                                            |
-| `SERVER_RESULTS_POST_URL`                        | empty                          | string  | Experimental native result POST endpoint; include auth as query params if needed.                              |
-| `SERVER_RESULTS_PATH`                            | empty                          | path    | Local results output folder passed to the server.                                                              |
-| `SERVER_SPECTATOR_PASSWORD`                      | empty                          | string  | Spectator password.                                                                                            |
-| `SERVER_TCP_PORT`                                | `9700`                         | integer | TCP listener port.                                                                                             |
-| `SERVER_TYPE`                                    | `Ranked`                       | enum    | Server type: `Ranked` or `Unranked`.                                                                           |
-| `SERVER_TUNING_TYPE`                             | `TuningAllowed`                | enum    | Tuning filter: `TuningAllowed` or `TuningDenied`.                                                              |
-| `SERVER_UDP_PORT`                                | `9700`                         | integer | UDP listener port.                                                                                             |
-| `STEAM_VALIDATE`                                 | `false`                        | boolean | Validates Steam files during update.                                                                           |
-| `STEAM_AUTH_CODE`                                | empty                          | string  | Optional Steam Guard auth code for the next SteamCMD login.                                                    |
-| `STEAM_PASSWORD`                                 | empty                          | string  | Required Steam account password for SteamCMD.                                                                  |
-| `STEAM_USERNAME`                                 | empty                          | string  | Required Steam account name, not email.                                                                        |
-| `EVENT_BAN_CARS`                                 | empty                          | list    | Comma-separated car names/substrings from [Cars](#cars) to remove, e.g. `Ferrari_SF_25,Ferrari_F2004`.         |
-| `EVENT_BAN_CAR_CATEGORY`                         | empty                          | list    | Comma-separated filters from [Car Categories](#car-categories) to remove, e.g. `EV,Race`.                      |
-| `EVENT_CARS`                                     | `all`                          | list    | Comma-separated car names/substrings from [Cars](#cars), or `all`.                                             |
-| `EVENT_CAR_CATEGORY`                             | `all`                          | list    | Car filters from [Car Categories](#car-categories): `all`, type, era, or engine categories.                    |
-| `EVENT_INITIAL_GRIP`                             | `Optimum`                      | enum    | Initial grip: `Green`, `Fast`, or `Optimum`.                                                                   |
-| `EVENT_TRACK`                                    | `Nurburgring_Touristenfahrten` | string  | Track token from [Tracks](#tracks).                                                                            |
-| `EVENT_TYPE`                                     | `Practice`                     | enum    | Event mode: `Practice` or `Race_Weekend`.                                                                      |
-| `EVENT_WEATHER`                                  | `Clear`                        | enum    | Weather: `Clear`, `Scattered_Clouds`, `Broken_Clouds`, `Overcast`, `Drizzle`, `Rain`, `Heavy_Rain`, or `Damp`. |
-| `EVENT_WEATHER_BEHAVIOUR`                        | `Static`                       | enum    | Weather behavior: `Static` or `Dynamic`.                                                                       |
-| `PRACTICE_YEAR`                                  | `2024`                         | integer | Practice start year.                                                                                           |
-| `PRACTICE_MONTH`                                 | `8`                            | integer | Practice start month.                                                                                          |
-| `PRACTICE_DAY`                                   | `15`                           | integer | Practice start day.                                                                                            |
-| `PRACTICE_DURATION_MINUTES`                      | `180`                          | integer | Practice duration in minutes.                                                                                  |
-| `PRACTICE_HOUR`                                  | `14`                           | integer | Practice start hour.                                                                                           |
-| `PRACTICE_MAX_WAIT_TO_BOX_SECONDS`               | `10`                           | integer | The max time to complete the flying lap and go back to the pit.                                                |
-| `PRACTICE_MINUTE`                                | `0`                            | integer | Practice start minute.                                                                                         |
-| `PRACTICE_OVERTIME_WAITING_NEXT_SESSION_SECONDS` | `10`                           | integer | The waiting time for the next session.                                                                         |
-| `PRACTICE_TIME_MULTIPLIER`                       | `1`                            | integer | In-game time multiplier.                                                                                       |
-| `QUALIFY_YEAR`                                   | `2024`                         | integer | Qualify start year, used for `Race_Weekend`.                                                                   |
-| `QUALIFY_MONTH`                                  | `8`                            | integer | Qualify start month, used for `Race_Weekend`.                                                                  |
-| `QUALIFY_DAY`                                    | `15`                           | integer | Qualify start day, used for `Race_Weekend`.                                                                    |
-| `QUALIFY_DURATION_MINUTES`                       | `10`                           | integer | Qualify duration in minutes, used for `Race_Weekend`.                                                          |
-| `QUALIFY_HOUR`                                   | `16`                           | integer | Qualify start hour, used for `Race_Weekend`.                                                                   |
-| `QUALIFY_MAX_WAIT_TO_BOX_SECONDS`                | `10`                           | integer | The max time to complete the flying lap and go back to the pit, used for `Race_Weekend`.                       |
-| `QUALIFY_MINUTE`                                 | `0`                            | integer | Qualify start minute, used for `Race_Weekend`.                                                                 |
-| `QUALIFY_OVERTIME_WAITING_NEXT_SESSION_SECONDS`  | `10`                           | integer | The waiting time for the next session, used for `Race_Weekend`.                                                |
-| `QUALIFY_TIME_MULTIPLIER`                        | `1`                            | integer | In-game time multiplier, used for `Race_Weekend`.                                                              |
-| `WARMUP_YEAR`                                    | `2024`                         | integer | Warmup start year, used for `Race_Weekend`.                                                                    |
-| `WARMUP_MONTH`                                   | `8`                            | integer | Warmup start month, used for `Race_Weekend`.                                                                   |
-| `WARMUP_DAY`                                     | `15`                           | integer | Warmup start day, used for `Race_Weekend`.                                                                     |
-| `WARMUP_DURATION_MINUTES`                        | `5`                            | integer | Warmup duration in minutes, used for `Race_Weekend`.                                                           |
-| `WARMUP_HOUR`                                    | `16`                           | integer | Warmup start hour, used for `Race_Weekend`.                                                                    |
-| `WARMUP_MAX_WAIT_TO_BOX_SECONDS`                 | `10`                           | integer | The max time to complete the flying lap and go back to the pit, used for `Race_Weekend`.                       |
-| `WARMUP_MINUTE`                                  | `0`                            | integer | Warmup start minute, used for `Race_Weekend`.                                                                  |
-| `WARMUP_OVERTIME_WAITING_NEXT_SESSION_SECONDS`   | `10`                           | integer | The waiting time for the next session, used for `Race_Weekend`.                                                |
-| `WARMUP_TIME_MULTIPLIER`                         | `1`                            | integer | In-game time multiplier, used for `Race_Weekend`.                                                              |
-| `RACE_YEAR`                                      | `2024`                         | integer | Race start year, used for `Race_Weekend`.                                                                      |
-| `RACE_MONTH`                                     | `8`                            | integer | Race start month, used for `Race_Weekend`.                                                                     |
-| `RACE_DAY`                                       | `15`                           | integer | Race start day, used for `Race_Weekend`.                                                                       |
-| `RACE_DURATION_MINUTES`                          | `25`                           | integer | Race duration in minutes when `RACE_DURATION_TYPE=Time`.                                                       |
-| `RACE_DURATION_LAPS`                             | `10`                           | integer | Race duration in laps when `RACE_DURATION_TYPE=Laps`.                                                          |
-| `RACE_DURATION_TYPE`                             | `Time`                         | enum    | Race duration mode: `Time` or `Laps`.                                                                          |
-| `RACE_MIN_WAITING_FOR_PLAYERS_SECONDS`           | `10`                           | integer | The minimum wait to start the race.                                                                            |
-| `RACE_MAX_WAITING_FOR_PLAYERS_SECONDS`           | `60`                           | integer | The maximum wait to start the race; clamped up to min if smaller.                                              |
-| `RACE_MANDATORY_PITSTOP_ENABLED`                 | `false`                        | boolean | Enables a mandatory stop only for timed Race Weekend races longer than 20 minutes.                             |
-| `RACE_MANDATORY_PITSTOP_WINDOW_SECONDS`          | `600`                          | integer | Mandatory-stop pit window; clamped to `1..race duration` when enabled.                                         |
-| `RACE_MANDATORY_PITSTOP_REFUEL`                  | `true`                         | boolean | Requires refuelling during the mandatory stop; may be Off together with tyre change.                           |
-| `RACE_MANDATORY_PITSTOP_TYRE_CHANGE`             | `true`                         | boolean | Requires a tyre change during the mandatory stop; may be Off together with refuelling.                         |
-| `RACE_HOUR`                                      | `16`                           | integer | Race start hour, used for `Race_Weekend`.                                                                      |
-| `RACE_MAX_WAIT_TO_BOX_SECONDS`                   | `60`                           | integer | The max time to complete the flying lap and go back to the pit, used for `Race_Weekend`.                       |
-| `RACE_MINUTE`                                    | `0`                            | integer | Race start minute, used for `Race_Weekend`.                                                                    |
-| `RACE_OVERTIME_WAITING_NEXT_SESSION_SECONDS`     | `10`                           | integer | The waiting time for the next session, used for `Race_Weekend`.                                                |
-| `RACE_TIME_MULTIPLIER`                           | `1`                            | integer | In-game time multiplier, used for `Race_Weekend`.                                                              |
+1. Create `games/<id>/adapter.py` exposing `ADAPTER`, an object that implements `GameAdapter` from [`agent/adapter.py`](agent/adapter.py). It provides:
 
-## Car Categories
+| Attribute                                                                        | Purpose                                                                                    |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `id`, `display_name`, `steam_app_id`, `steam_platform`, `steam_entitlement_hint` | Identity and Steam data                                                                    |
+| `launch` (`LaunchSpec`)                                                          | Server executable, optional fallback executable, whether it needs Xvfb                     |
+| `min_resources` (`ResourceMinimums`)                                             | CPU cores and memory warning thresholds                                                    |
+| `default_config_path`, `ignored_log_markers`                                     | Config file location and log lines to ignore                                               |
+| `live` (`LiveTracker`)                                                           | `consume_line`, `reset` and `snapshot`, fed with the server output                         |
+| `mods` (`ModManager`)                                                            | Mod management, or `None` when the game has no mods (the mods endpoints then answer `404`) |
+| `metadata()`, `read_config()`, `apply_config()`                                  | Configuration and metadata used by the API                                                 |
+
+2. Optionally add `games/<id>/game.sh` defining `game_prepare_launch`, which fills `GAME_SERVER_ARGS` with the server arguments. It is sourced by `scripts/run_server.sh`.
+3. Register the adapter module in `ADAPTER_MODULES` in [`agent/registry.py`](agent/registry.py).
+4. Raise `ApiError` (with an HTTP status) from the adapter for failures the API should report as `{"error": ...}`.
+
+`games/evo/` is a complete reference.
+
+## Development
+
+```bash
+npm run format
+npm run check
+```
+
+`npm run check` runs Prettier, editorconfig-checker, Ruff format check and the unit tests. Small, focused changes are preferred.
+
+## AC EVO reference
+
+Values accepted by the `evo` adapter variables.
+
+## Car categories
 
 Use these strings for the environment variable `EVENT_CAR_CATEGORY`.<br/>
 You can set multiple car categories separated by commas, like `EVENT_CAR_CATEGORY=Road,Track`.
@@ -382,20 +421,4 @@ Use these underscore tokens for the environment variable `EVENT_TRACK`.
 
 ## License
 
-This project is licensed under the MIT License. See the LICENSE file for more details.
-
-## Contributing
-
-Contributions are welcome!<br/>
-Small, focused changes are preferred so they are easy to review and test.<br/>
-For small fixes, fork the repo, create a branch, and open a pull request.<br/>
-For larger changes, open an issue first to align on the change.<br/>
-Before opening a pull request, run:
-
-```bash
-npm run format
-npm run check
-```
-
-CI runs the same formatting checks and tests before merge.<br/>
-Large unreviewable changes, especially AI slop, will be rejected.
+MIT, see [LICENSE](LICENSE). This project is derived from [zino1337/acevo-server](https://github.com/zino1337/acevo-server), also MIT licensed.

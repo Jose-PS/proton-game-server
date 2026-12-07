@@ -1,10 +1,10 @@
-"""Supervise the AC EVO server **process** from inside the container.
+"""Supervise the game server **process** from inside the container.
 
-The dashboard is the container's main process and stays up regardless of the server. It starts
+The agent is the container's main process and stays up regardless of the server. It starts
 the server by spawning ``scripts/run_server.sh`` in its own process group (so the whole Proton
 tree can be signalled), streams its output to a log file, and exposes start/stop/restart/status/
-logs. "Apply config" = restart the process, which regenerates the payload from
-``server_launcher.json`` and relaunches Proton. No Docker, compose, or socket involved.
+logs. "Apply config" = restart the process, which lets the game adapter regenerate its launch
+arguments from the saved config and relaunches Proton. No Docker, compose, or socket involved.
 """
 
 from __future__ import annotations
@@ -17,11 +17,11 @@ import threading
 import time
 from pathlib import Path
 
-from . import event_store, live
+from . import event_store, registry
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RUN_SERVER_SCRIPT = Path(os.environ.get("ACEVO_RUN_SERVER", str(REPO_ROOT / "scripts" / "run_server.sh")))
-LOG_FILE = Path(os.environ.get("ACEVO_SERVER_LOG", "/data/logs/server.log"))
+RUN_SERVER_SCRIPT = Path(os.environ.get("RUN_SERVER_SCRIPT", str(REPO_ROOT / "scripts" / "run_server.sh")))
+LOG_FILE = Path(os.environ.get("SERVER_LOG", "/data/logs/server.log"))
 _TERM_TIMEOUT = 15.0
 _GROUP_EXIT_TIMEOUT = 5.0
 _RESTART_SETTLE_SECONDS = 1.0
@@ -46,7 +46,7 @@ def _write_stdout(data: bytes) -> None:
 
 def _report_store_error(action: str, exc: Exception) -> None:
     try:
-        sys.stderr.write(f"[dashboard] event store {action} failed: {exc}\n")
+        sys.stderr.write(f"[agent] event store {action} failed: {exc}\n")
         sys.stderr.flush()
     except Exception:  # noqa: BLE001
         pass
@@ -55,6 +55,7 @@ def _report_store_error(action: str, exc: Exception) -> None:
 def _tee_output(proc: subprocess.Popen, log_file: Path, generation: int | None = None) -> None:
     if proc.stdout is None:
         return
+    live = registry.active().live
     try:
         with open(log_file, "ab", buffering=0) as log_fh:
             while True:
@@ -92,7 +93,7 @@ def _running_locked() -> bool:
         _log_thread.join(timeout=0.2)
         _log_thread = None
     _proc = None
-    live.reset()
+    registry.active().live.reset()
     return False
 
 
@@ -144,7 +145,7 @@ def start() -> dict:
                 _report_store_error("import", exc)
             with open(LOG_FILE, "wb", buffering=0):
                 pass  # fresh log per server run
-            generation = live.reset()
+            generation = registry.active().live.reset()
         except OSError as exc:
             return {"ok": False, "error": f"cannot open log file {LOG_FILE}: {exc}"}
         try:
@@ -168,7 +169,7 @@ def stop() -> dict:
     with _lock:
         global _proc, _last_exit, _log_thread
         if not _running_locked():
-            live.reset()
+            registry.active().live.reset()
             return {"ok": True, "running": False, "message": "server not running"}
         pid = _proc.pid
         _signal_group(pid, signal.SIGTERM)
@@ -186,7 +187,7 @@ def stop() -> dict:
             _log_thread.join(timeout=2)
         _log_thread = None
         _proc = None
-        live.reset()
+        registry.active().live.reset()
         return {"ok": True, "running": False}
 
 

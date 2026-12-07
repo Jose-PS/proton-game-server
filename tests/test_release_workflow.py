@@ -1,4 +1,3 @@
-import re
 from pathlib import Path
 import unittest
 
@@ -11,29 +10,39 @@ class ReleaseWorkflowTests(unittest.TestCase):
         version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
         self.assertRegex(version, r"^[0-9]+\.[0-9]+\.[0-9]+$")
 
-    def test_main_publishes_latest_and_version_while_staging_is_moving(self):
+    def test_ci_runs_checks_and_does_not_publish_to_docker_hub(self):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        main_block = workflow.split("main)", 1)[1].split(";;", 1)[0]
-        staging_block = workflow.split("staging)", 1)[1].split(";;", 1)[0]
 
-        self.assertIn("${DOCKER_IMAGE_NAME}:latest", main_block)
-        self.assertIn("${DOCKER_IMAGE_NAME}:${release_version}", main_block)
-        self.assertEqual(
-            re.findall(r"\$\{DOCKER_IMAGE_NAME\}:[^\s\"]+", staging_block), ["${DOCKER_IMAGE_NAME}:staging"]
-        )
+        self.assertIn("run: npm run check", workflow)
         self.assertIn("VERSION must be increased before merging to main", workflow)
-        self.assertNotIn("DOCKER_IMAGE_TAG_STAGING", workflow)
+        self.assertNotIn("DOCKERHUB", workflow)
+        self.assertNotIn("docker/build-push-action", workflow)
 
-    def test_documentation_only_changes_skip_image_release(self):
+    def test_documentation_only_changes_skip_version_bump(self):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
         self.assertIn("id: docker-image-changes", workflow)
-        self.assertIn("Dockerfile|.dockerignore|VERSION|config/*|dashboard/*|scripts/*", workflow)
+        self.assertIn("Dockerfile|.dockerignore|VERSION|agent/*|games/*|scripts/*", workflow)
         self.assertIn("steps.docker-image-changes.outputs.changed == 'true'", workflow)
-        self.assertIn("needs.check.outputs.docker_image_changed == 'true'", workflow)
+
+    def test_deploy_script_authenticates_with_bearer_token(self):
+        workflow = (ROOT / ".github" / "workflows" / "image.yml").read_text(encoding="utf-8")
+
+        self.assertIn('"Bearer " + os.environ["API_TOKEN"]', workflow)
+        self.assertNotIn("DASHBOARD_PASSWORD", workflow)
+        self.assertNotIn("Basic", workflow)
+
+    def test_deploy_runs_per_game_targets_and_uses_image_tag(self):
+        workflow = (ROOT / ".github" / "workflows" / "image.yml").read_text(encoding="utf-8")
+
+        self.assertIn("ghcr.io/jose-ps/proton-game-server", workflow)
+        self.assertRegex(workflow, r'DEPLOY_TARGETS: "[^":\s]+:[^":\s]+( [^":\s]+:[^":\s]+)*"')
+        self.assertIn("for target in $DEPLOY_TARGETS", workflow)
+        self.assertIn("IMAGE_TAG=${IMAGE_TAG}", workflow)
+        self.assertNotIn("ZINO_IMAGE_TAG", workflow)
 
     def test_compose_files_keep_the_simple_latest_default(self):
-        expected = "image: zino1337/acevo-server:latest"
+        expected = "image: ghcr.io/jose-ps/proton-game-server:latest"
         for name in ("docker-compose.yml", "docker-compose-race.yml", "docker-compose.winvol.yml"):
             with self.subTest(name=name):
                 self.assertIn(expected, (ROOT / name).read_text(encoding="utf-8"))

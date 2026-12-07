@@ -1,11 +1,11 @@
-"""Translate between the dashboard form and the official ``server_launcher.json`` format,
+"""Translate between the API form and the official ``server_launcher.json`` format,
 and validate by round-tripping through the real server pipeline.
 
 The form is a flat, seconds-based JSON the frontend posts. ``form_to_launcher`` renders it as a
 Windows-launcher-compatible file (full car list, dual key casing, ``Length`` in seconds,
-``Duration`` 0/1 for Time/Laps). ``launcher_to_form`` parses either a dashboard- or
+``Duration`` 0/1 for Time/Laps). ``launcher_to_form`` parses either an API- or
 Windows-generated file back into the form. ``validate``/``save`` run the candidate file through
-:func:`scripts.launch_payloads.build_documents_with_report` so the UI sees exactly how the
+:func:`games.evo.launch_payloads.build_documents_with_report` so the UI sees exactly how the
 server will interpret it.
 """
 
@@ -13,17 +13,18 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import tempfile
-import threading
 from pathlib import Path
 
-from scripts import launch_payloads as lp
+from agent.config_store import atomic_write_json as _atomic_write_json
+from agent.config_store import rollback_on_error
+from agent.config_store import write_lock as _config_write_lock
 
+from . import launch_payloads as lp
 from . import metadata
 
 _FALLBACK_TRACK = "Nurburgring|Touristenfahrten|Touristenfahrten Time Attack|19300"
-_NON_DASHBOARD_ENV_KEYS = {"SERVER_LAUNCHER_JSON", "ACEVO_SERVER_INSTALL_DIR"}
+_NON_DASHBOARD_ENV_KEYS = {"SERVER_LAUNCHER_JSON", "SERVER_INSTALL_DIR"}
 _CAR_FILTER_ENV_KEYS = {
     "EVENT_CARS",
     "EVENT_CAR_CATEGORY",
@@ -35,8 +36,6 @@ _PASSWORD_FIELDS = {
     "SERVER_SPECTATOR_PASSWORD": "spectator_password",
     "SERVER_ADMIN_PASSWORD": "admin_password",
 }
-_config_write_lock = threading.RLock()
-
 
 # --- value coercion -------------------------------------------------------------------------
 
@@ -650,7 +649,7 @@ def _mandatory_pitstop_extension_warning(path: str | os.PathLike) -> str:
         return ""
     return (
         "This official AC EVO 0.9 launcher file does not store the Mandatory Pitstop main switch. "
-        "It was imported as Off; enable it explicitly in the Dashboard if required."
+        "It was imported as Off; enable it explicitly in the form and apply it through POST /api/server/apply."
     )
 
 
@@ -681,26 +680,6 @@ def config_source_info(
     }
 
 
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        try:
-            os.remove(temporary)
-        except FileNotFoundError:
-            pass
-
-
-def _atomic_write_json(path: Path, document: dict) -> None:
-    _atomic_write_bytes(path, json.dumps(document, indent=2).encode("utf-8"))
-
-
 def config_state_path(config_path: str | os.PathLike) -> Path:
     return Path(config_path).parent / lp.CONFIG_STATE_FILENAME
 
@@ -723,7 +702,7 @@ def set_config_source(
 
 
 def _build_doc(doc: dict, env: dict | None, priority: str) -> tuple[dict, dict, list[str], dict]:
-    fd, tmp = tempfile.mkstemp(suffix=".json", prefix="acevo-dashboard-")
+    fd, tmp = tempfile.mkstemp(suffix=".json", prefix="game-server-evo-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(doc, handle)
@@ -808,151 +787,16 @@ def _validate_doc(doc: dict, env: dict | None = None, cfg: dict | None = None) -
     }
 
 
-def validate(form: dict, cfg: dict | None = None, env: dict | None = None) -> dict:
-    cfg = cfg or lp.load_config()
-    return _validate_doc(form_to_launcher(form, cfg), env, cfg)
-
-
-def save(form: dict, path: str | os.PathLike, cfg: dict | None = None, env: dict | None = None) -> dict:
-    cfg = cfg or lp.load_config()
-    doc = form_to_launcher(form, cfg)
-    result = _validate_doc(doc, env, cfg)
-    target = Path(path)
-    with _config_write_lock:
-        _atomic_write_json(target, doc)
-    result["ok"] = True
-    result["path"] = str(target)
-    result.update(config_source_info(target, env, cfg))
-    return result
-
-
 def apply(form: dict, path: str | os.PathLike, cfg: dict | None = None, env: dict | None = None) -> dict:
     cfg = cfg or lp.load_config()
     doc = form_to_launcher(form, cfg)
     result = _validate_doc(doc, env, cfg)
     target = Path(path)
-    with _config_write_lock:
-        previous = target.read_bytes() if target.exists() else None
-        state_target = config_state_path(target)
-        previous_state = state_target.read_bytes() if state_target.exists() else None
-        try:
-            _atomic_write_json(target, doc)
-            source_result = set_config_source("dashboard", target, env, cfg)
-            if not source_result.get("ok"):
-                raise OSError(source_result.get("error", "cannot activate Dashboard priority"))
-        except Exception:
-            if previous is None:
-                try:
-                    target.unlink()
-                except FileNotFoundError:
-                    pass
-            else:
-                _atomic_write_bytes(target, previous)
-            if previous_state is None:
-                try:
-                    state_target.unlink()
-                except FileNotFoundError:
-                    pass
-            else:
-                _atomic_write_bytes(state_target, previous_state)
-            raise
+    with _config_write_lock, rollback_on_error(target, config_state_path(target)):
+        _atomic_write_json(target, doc)
+        source_result = set_config_source("dashboard", target, env, cfg)
+        if not source_result.get("ok"):
+            raise OSError(source_result.get("error", "cannot activate Dashboard priority"))
     result.update(source_result)
     result["path"] = str(target)
     return result
-
-
-def load_saved(path: str | os.PathLike, cfg: dict | None = None) -> dict | None:
-    cfg = cfg or lp.load_config()
-    target = Path(path)
-    if not target.exists():
-        return None
-    try:
-        doc = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(doc, dict):
-        return None
-    return launcher_to_form(doc, cfg)
-
-
-# --- named configuration profiles -----------------------------------------------------------
-# Profiles are launcher-format JSON files in <config dir>/configs/<name>.json — a library you
-# load from, separate from the active server_launcher.json the server actually runs.
-
-_PROFILE_NAME_RE = re.compile(r"[^A-Za-z0-9 ._-]")
-
-
-def profiles_dir(config_path: str | os.PathLike) -> Path:
-    return Path(config_path).parent / "configs"
-
-
-def _safe_profile_name(name) -> str | None:
-    """Sanitize a profile name to a safe filename stem (no path traversal). None if unusable."""
-    cleaned = _PROFILE_NAME_RE.sub("", _as_str(name)).strip()
-    if not cleaned or cleaned in {".", ".."}:
-        return None
-    return cleaned
-
-
-def list_profiles(config_path: str | os.PathLike) -> list[dict]:
-    directory = profiles_dir(config_path)
-    if not directory.is_dir():
-        return []
-    profiles: list[dict] = []
-    for path in sorted(directory.glob("*.json")):
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        server = doc.get("Server", {}) if isinstance(doc, dict) else {}
-        event = doc.get("Event", {}) if isinstance(doc, dict) else {}
-        profiles.append(
-            {
-                "name": path.stem,
-                "server_name": _as_str(_get(server, "ServerName", "server_name")),
-                "track": _as_str(_get(event, "SelectedTrackValue", "track")),
-                "mode": _as_str(_get(event, "SelectedSessionTypeValue", "type")),
-                "modified": path.stat().st_mtime,
-            }
-        )
-    return profiles
-
-
-def save_profile(name, form: dict, config_path: str | os.PathLike, cfg: dict | None = None) -> dict:
-    cfg = cfg or lp.load_config()
-    safe = _safe_profile_name(name)
-    if not safe:
-        return {"ok": False, "error": "invalid profile name"}
-    doc = form_to_launcher(form, cfg)
-    result = _validate_doc(doc)
-    directory = profiles_dir(config_path)
-    directory.mkdir(parents=True, exist_ok=True)
-    target = directory / f"{safe}.json"
-    target.write_text(json.dumps(doc, indent=2), encoding="utf-8")
-    result["ok"] = True
-    result["name"] = safe
-    result["path"] = str(target)
-    return result
-
-
-def load_profile(name, config_path: str | os.PathLike, cfg: dict | None = None) -> dict | None:
-    cfg = cfg or lp.load_config()
-    safe = _safe_profile_name(name)
-    if not safe:
-        return None
-    target = profiles_dir(config_path) / f"{safe}.json"
-    return load_saved(target, cfg)
-
-
-def delete_profile(name, config_path: str | os.PathLike) -> dict:
-    safe = _safe_profile_name(name)
-    if not safe:
-        return {"ok": False, "error": "invalid profile name"}
-    target = profiles_dir(config_path) / f"{safe}.json"
-    try:
-        target.unlink()
-    except FileNotFoundError:
-        return {"ok": False, "error": "profile not found"}
-    except OSError as exc:
-        return {"ok": False, "error": str(exc)}
-    return {"ok": True, "name": safe}

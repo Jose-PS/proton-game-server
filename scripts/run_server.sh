@@ -1,38 +1,45 @@
 #!/usr/bin/env bash
-# Runs the AC EVO dedicated server once, in the foreground (its lifetime = the server's).
-# Invoked by the dashboard (dashboard/server_control.py) on Start / Restart, NOT by the
-# container entrypoint — so a Steam/server failure here never takes the dashboard down.
+# Runs the GAME's dedicated server once, in the foreground (its lifetime = the server's).
+# Invoked by the agent (agent/server_control.py) on Start / Restart, NOT by the
+# container entrypoint — so a Steam/server failure here never takes the agent down.
 # Assumes the PUID/PGID switch already happened in start.sh.
 set -euo pipefail
 
-APP_ID=4564210
+is_true() {
+  local value="${1:-}"
+  case "${value,,}" in
+    1 | true | yes | y | on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+GAME_ENV="$(python3 -m agent.game_env)" || exit 1
+eval "${GAME_ENV}"
+
+APP_ID="${GAME_STEAM_APP_ID}"
 SERVER_INSTALL_DIR=/data/server
-DEDICATED_EXE_NAME=AssettoCorsaEVOServer.exe
-LAUNCHER_EXE_NAME=ServerLauncher.exe
+DEDICATED_EXE_NAME="${GAME_SERVER_EXECUTABLE}"
+LAUNCHER_EXE_NAME="${GAME_FALLBACK_EXECUTABLE}"
 PROTON_BIN=/usr/local/bin/proton
 WINE_SERVER_BIN=/usr/local/bin/files/bin/wineserver
 XVFB_BIN=/usr/bin/Xvfb
 XVFB_DISPLAY="${XVFB_DISPLAY:-:99}"
 XVFB_SERVER_ARGS=(-screen 0 1024x768x24 -nolisten tcp -ac +extension GLX +render)
-ACEVO_FORCE_SOFTWARE_RENDERING="${ACEVO_FORCE_SOFTWARE_RENDERING:-true}"
-PAYLOAD_GENERATOR=/opt/acevo/scripts/launch_payloads.py
-SERVER_PAYLOAD_PATH=/tmp/acevo-serverconfig.b64
-SEASON_PAYLOAD_PATH=/tmp/acevo-seasondefinition.b64
-PAYLOAD_REPORT_PATH=/tmp/acevo-resolved-env.json
-XDG_RUNTIME_DIR=/tmp/acevo-xdg-runtime
+FORCE_SOFTWARE_RENDERING="${FORCE_SOFTWARE_RENDERING:-true}"
+XDG_RUNTIME_DIR=/tmp/game-server-xdg-runtime
 STEAM_COMPAT_CLIENT_INSTALL_PATH=/root/.steam/steam
 COMPATDATA_ROOT="${SERVER_INSTALL_DIR}/steamapps/compatdata"
 STEAM_COMPAT_DATA_PATH="${SERVER_INSTALL_DIR}/steamapps/compatdata/${APP_ID}"
 WINEPREFIX="${STEAM_COMPAT_DATA_PATH}/pfx"
-MIN_CPU_CORES=2
-MIN_MEM_BYTES=$((4 * 1024 * 1024 * 1024))
+MIN_CPU_CORES="${GAME_MIN_CPU_CORES}"
+MIN_MEM_BYTES=$((GAME_MIN_MEMORY_GIB * 1024 * 1024 * 1024))
 MAX_SERVER_START_ATTEMPTS=3
 SERVER_RETRY_DELAY_SECONDS=2
 
 export STEAM_COMPAT_CLIENT_INSTALL_PATH
 export STEAM_COMPAT_DATA_PATH
 export WINEPREFIX
-export ACEVO_SERVER_INSTALL_DIR="${SERVER_INSTALL_DIR}"
+export SERVER_INSTALL_DIR
 export XDG_RUNTIME_DIR
 
 mkdir -p "${SERVER_INSTALL_DIR}"
@@ -46,30 +53,26 @@ chmod 700 "${XDG_RUNTIME_DIR}" 2>/dev/null || true
   echo "ERROR: Proton launcher missing: ${PROTON_BIN}" >&2
   exit 1
 }
-[[ -x "${XVFB_BIN}" ]] || {
-  echo "ERROR: Xvfb missing: ${XVFB_BIN}" >&2
-  exit 1
-}
-[[ -f "${PAYLOAD_GENERATOR}" ]] || {
-  echo "ERROR: Launch payload generator missing: ${PAYLOAD_GENERATOR}" >&2
-  exit 1
-}
+if is_true "${GAME_NEEDS_XVFB}"; then
+  [[ -x "${XVFB_BIN}" ]] || {
+    echo "ERROR: Xvfb missing: ${XVFB_BIN}" >&2
+    exit 1
+  }
+fi
+
+GAME_SERVER_ARGS=()
+if [[ -f "${GAME_DIR}/game.sh" ]]; then
+  # shellcheck source=/dev/null
+  source "${GAME_DIR}/game.sh"
+fi
 
 XVFB_PID=""
 RESOURCE_BELOW_MIN=false
 RESOURCE_CPU_LIMIT="unknown"
 RESOURCE_MEM_MIB="unknown"
 
-is_true() {
-  local value="${1:-}"
-  case "${value,,}" in
-    1 | true | yes | y | on) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
 print_minimum_requirements_hint() {
-  echo "Recommendation: allocate at least ${MIN_CPU_CORES} CPU cores and 4 GiB RAM to the container." >&2
+  echo "Recommendation: allocate at least ${MIN_CPU_CORES} CPU cores and ${GAME_MIN_MEMORY_GIB} GiB RAM to the container." >&2
 }
 
 cleanup_xvfb() {
@@ -92,9 +95,12 @@ cleanup_runtime() {
 }
 
 start_xvfb() {
+  if ! is_true "${GAME_NEEDS_XVFB}"; then
+    return 0
+  fi
   export DISPLAY="${XVFB_DISPLAY}"
   export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-x11}"
-  if is_true "${ACEVO_FORCE_SOFTWARE_RENDERING}"; then
+  if is_true "${FORCE_SOFTWARE_RENDERING}"; then
     export PROTON_USE_WINED3D=1
     export LIBGL_ALWAYS_SOFTWARE=1
     export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
@@ -198,7 +204,7 @@ report_resource_limits() {
   fi
 
   if [[ "${RESOURCE_BELOW_MIN}" == "true" ]]; then
-    echo "WARNING: Resource limits are below recommended minimum for AC EVO." >&2
+    echo "WARNING: Resource limits are below recommended minimum for ${GAME_DISPLAY_NAME}." >&2
     print_minimum_requirements_hint
   fi
 }
@@ -216,23 +222,7 @@ log_fingerprint() {
   [[ -n "${proton_version}" ]] || proton_version="unknown"
 
   echo "Runtime fingerprint: proton='${proton_version}' app_id=${APP_ID} install_dir=${SERVER_INSTALL_DIR} display=${XVFB_DISPLAY}"
-  echo "Runtime rendering: ACEVO_FORCE_SOFTWARE_RENDERING=${ACEVO_FORCE_SOFTWARE_RENDERING}"
-}
-
-run_payload_generator() {
-  echo "Generating launch payload blobs from ENV ..."
-  set +e
-  python3 "${PAYLOAD_GENERATOR}" \
-    --server-out "${SERVER_PAYLOAD_PATH}" \
-    --season-out "${SEASON_PAYLOAD_PATH}" \
-    --report-out "${PAYLOAD_REPORT_PATH}"
-  local generator_exit=$?
-  set -e
-
-  if [[ "${generator_exit}" -ne 0 ]]; then
-    echo "ERROR: Launch payload generator failed with exit code ${generator_exit}." >&2
-    exit "${generator_exit}"
-  fi
+  echo "Runtime rendering: FORCE_SOFTWARE_RENDERING=${FORCE_SOFTWARE_RENDERING}"
 }
 
 bootstrap_wine_prefix_if_needed() {
@@ -242,14 +232,14 @@ bootstrap_wine_prefix_if_needed() {
 
   echo "Detected fresh/partial Wine prefix at ${WINEPREFIX}; bootstrapping via Proton wineboot ..."
   set +e
-  "${PROTON_BIN}" run wineboot -u > /tmp/acevo-wineboot.log 2>&1
+  "${PROTON_BIN}" run wineboot -u > /tmp/game-server-wineboot.log 2>&1
   local wineboot_exit=$?
   set -e
 
   if [[ "${wineboot_exit}" -ne 0 ]]; then
     echo "WARNING: wineboot bootstrap exited with code ${wineboot_exit}." >&2
-    if [[ -f /tmp/acevo-wineboot.log ]]; then
-      tail -n 120 /tmp/acevo-wineboot.log || true
+    if [[ -f /tmp/game-server-wineboot.log ]]; then
+      tail -n 120 /tmp/game-server-wineboot.log || true
     fi
     return "${wineboot_exit}"
   fi
@@ -287,9 +277,7 @@ run_dedicated_server() {
     (
       cd "${dedicated_dir}"
       run_gracefully "${dedicated_name}" \
-        "${PROTON_BIN}" runinprefix "./${dedicated_name}" \
-        -serverconfig "${SERVER_PAYLOAD}" \
-        -seasondefinition "${SEASON_PAYLOAD}"
+        "${PROTON_BIN}" runinprefix "./${dedicated_name}" "${GAME_SERVER_ARGS[@]}"
     )
     dedicated_exit=$?
     set -e
@@ -309,18 +297,9 @@ configure_proton_runtime
 log_fingerprint
 report_resource_limits
 
-run_payload_generator
-
-SERVER_PAYLOAD="$(< "${SERVER_PAYLOAD_PATH}")"
-SEASON_PAYLOAD="$(< "${SEASON_PAYLOAD_PATH}")"
-[[ -n "${SERVER_PAYLOAD}" ]] || {
-  echo "ERROR: Empty server payload." >&2
-  exit 1
-}
-[[ -n "${SEASON_PAYLOAD}" ]] || {
-  echo "ERROR: Empty season payload." >&2
-  exit 1
-}
+if declare -F game_prepare_launch > /dev/null; then
+  game_prepare_launch
+fi
 
 start_xvfb
 bootstrap_wine_prefix_if_needed || true
@@ -329,18 +308,25 @@ DEDICATED_EXE_PATH="$(find "${SERVER_INSTALL_DIR}" -type f -name "${DEDICATED_EX
 if [[ -n "${DEDICATED_EXE_PATH}" ]]; then
   DEDICATED_EXE_DIR="$(dirname "${DEDICATED_EXE_PATH}")"
   chmod +x "${DEDICATED_EXE_PATH}"
-  echo "Starting dedicated server with Proton + Xvfb (${XVFB_DISPLAY}): ${DEDICATED_EXE_PATH}"
+  if is_true "${GAME_NEEDS_XVFB}"; then
+    echo "Starting dedicated server with Proton + Xvfb (${XVFB_DISPLAY}): ${DEDICATED_EXE_PATH}"
+  else
+    echo "Starting dedicated server with Proton: ${DEDICATED_EXE_PATH}"
+  fi
 
   set +e
   run_dedicated_server "${DEDICATED_EXE_DIR}" "${DEDICATED_EXE_NAME}"
   dedicated_exit=$?
   set -e
 
-  print_crash_hint "${dedicated_exit}" "AssettoCorsaEVOServer.exe"
+  print_crash_hint "${dedicated_exit}" "${DEDICATED_EXE_NAME}"
   exit "${dedicated_exit}"
 fi
 
-LAUNCHER_EXE_PATH="$(find "${SERVER_INSTALL_DIR}" -type f -name "${LAUNCHER_EXE_NAME}" | head -n 1 || true)"
+LAUNCHER_EXE_PATH=""
+if [[ -n "${LAUNCHER_EXE_NAME}" ]]; then
+  LAUNCHER_EXE_PATH="$(find "${SERVER_INSTALL_DIR}" -type f -name "${LAUNCHER_EXE_NAME}" | head -n 1 || true)"
+fi
 if [[ -n "${LAUNCHER_EXE_PATH}" ]]; then
   LAUNCHER_EXE_DIR="$(dirname "${LAUNCHER_EXE_PATH}")"
   chmod +x "${LAUNCHER_EXE_PATH}"
@@ -350,13 +336,13 @@ if [[ -n "${LAUNCHER_EXE_PATH}" ]]; then
   set +e
   (
     cd "${LAUNCHER_EXE_DIR}"
-    run_gracefully "ServerLauncher.exe" \
+    run_gracefully "${LAUNCHER_EXE_NAME}" \
       "${PROTON_BIN}" runinprefix "./${LAUNCHER_EXE_NAME}"
   )
   launcher_exit=$?
   set -e
 
-  print_crash_hint "${launcher_exit}" "ServerLauncher.exe"
+  print_crash_hint "${launcher_exit}" "${LAUNCHER_EXE_NAME}"
   exit "${launcher_exit}"
 fi
 
