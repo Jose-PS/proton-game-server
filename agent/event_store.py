@@ -21,7 +21,10 @@ BATCH_SIZE = 500
 BATCH_WINDOW_SECONDS = 0.5
 FLUSH_TIMEOUT_SECONDS = 10.0
 
-_INSERT = "INSERT OR IGNORE INTO events (line, line_hash) VALUES (?, ?)"
+_INSERT = (
+    "INSERT OR IGNORE INTO events (line, line_hash) SELECT ?, ? "
+    "WHERE NOT EXISTS (SELECT 1 FROM events WHERE line_hash = ?)"
+)
 
 _queue: queue.SimpleQueue = queue.SimpleQueue()
 _cond = threading.Condition()
@@ -69,7 +72,10 @@ def _report(action: str, exc: Exception) -> None:
 
 
 def _insert_batch(conn: sqlite3.Connection, lines: list[str]) -> int:
-    rows = [(text, _hash(text)) for text in lines]
+    rows = []
+    for text in lines:
+        digest = _hash(text)
+        rows.append((text, digest, digest))
     with conn:
         before = conn.total_changes
         conn.executemany(_INSERT, rows)

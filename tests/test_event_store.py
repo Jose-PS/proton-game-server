@@ -117,6 +117,20 @@ class EventStoreTests(unittest.TestCase):
         self.assertTrue(event_store.flush())
         self.assertEqual(len(event_store.fetch(limit=5000)["events"]), 80)
 
+    def test_duplicates_do_not_consume_ids(self) -> None:
+        event_store.import_lines(["[a] a", "[b] b", "[b] b", "[b] b", "[c] c", "[b] b", "[d] d"])
+        event_store.record("[b] b")
+        event_store.record("[e] e")
+        event_store.flush()
+        event_store.import_lines(["[b] b", "[e] e", "[f] f", "[a] a"])
+        events = event_store.fetch(limit=event_store.MAX_LIMIT)["events"]
+        self.assertEqual(
+            [event["line"] for event in events],
+            ["[a] a", "[b] b", "[c] c", "[d] d", "[e] e", "[f] f"],
+        )
+        ids = [event["id"] for event in events]
+        self.assertEqual(ids, list(range(ids[0], ids[0] + len(ids))))
+
 
 class EventsEndpointTests(unittest.TestCase):
     def setUp(self):
